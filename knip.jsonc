@@ -13,6 +13,8 @@
   },
   // `diff` is the system tool scripts/api-report.mjs shows a stale report with, not a package
   "ignoreBinaries": ["diff"],
+  // the CLI scripts/check-types.mjs resolves by path (`agboss check` writes the flow types of the e2e test's application)
+  "ignoreDependencies": ["@agboss/cli"],
   "entry": [
     "src/index.ts",
     // the package's CLI (package.json#bin) and its migrations command
