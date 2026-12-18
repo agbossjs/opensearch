@@ -1,12 +1,13 @@
 import type { ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
+import type { OpenSearchRequester } from "../../src/connection/requester.js";
 import {
   OpenSearchConcurrentIndexError,
   OpenSearchInvalidDimensionsError,
 } from "../../src/errors.js";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
-import type { RagDocument } from "../../src/rag/rag-documents.js";
+import type { RagDocument, RagScopeKey } from "../../src/rag/rag-documents.js";
 import { nextGenerationOf } from "../../src/rag/rag-stage.js";
 import { OpenSearchHybridRagSource } from "../../src/rag/opensearch-hybrid-rag-source.js";
 import { FakeCluster } from "../support/fake-cluster.js";
@@ -40,7 +41,20 @@ class Probe extends OpenSearchHybridRagSource {
   build(embed = embedder().embedDocuments, abort: AbortSignal = signal) {
     return this.index({ ...scope, signal: abort, embedDocuments: embed });
   }
+  /** A build of any scope key, a malformed one included. */
+  buildFor(key: RagScopeKey, abort: AbortSignal = signal) {
+    return this.index({ ...key, signal: abort, embedDocuments: embedder().embedDocuments });
+  }
+  /** The retrieval calls with any scope key and signal. */
+  retrieveFor(key: RagScopeKey, abort: AbortSignal) {
+    return this.retrieve("vault", { ...key, topK: 3, signal: abort });
+  }
+  armsFor(key: RagScopeKey, abort: AbortSignal) {
+    return this.retrieveArms("vault", { ...key, topK: 3, signal: abort, retrieval: hybrid });
+  }
+  documentsRead = 0;
   protected override documentsOf(): Promise<readonly RagDocument[]> {
+    this.documentsRead++;
     return Promise.resolve(this.documents);
   }
 }
@@ -221,5 +235,248 @@ describe("embedded vectors", () => {
       });
     await expect(s.build(wrong)).rejects.toBeInstanceOf(OpenSearchInvalidDimensionsError);
     expect(cluster.docsOf("agboss_rag_chunks")).toHaveLength(0);
+  });
+});
+
+/** The chunks of the newest generation of the scope, in source order. */
+const newest = () => {
+  const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "chunk");
+  const top = Math.max(...chunks.map((c) => Number(c.scope_generation)));
+  return chunks
+    .filter((c) => c.scope_generation === top)
+    .sort((a, b) =>
+      `${String(a.source_id)}${String(a.chunk_index)}`.localeCompare(
+        `${String(b.source_id)}${String(b.chunk_index)}`,
+      ),
+    );
+};
+const pointers = () =>
+  cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "pointer");
+const deletes = () => cluster.log.filter((l) => l.path.endsWith("_delete_by_query")).length;
+
+describe("a change that is not a new text", () => {
+  const base: RagDocument = {
+    source: "a.md",
+    text: "the vault door code is 4711",
+    title: "Vault",
+    url: "https://x/vault",
+    metadata: { team: "ops", level: 1 },
+  };
+
+  it.each([
+    ["the title", { title: "Vault 2" }],
+    ["the url", { url: "https://x/vault2" }],
+    ["the metadata", { metadata: { team: "ops", level: 2 } }],
+    ["a metadata key", { metadata: { team: "ops", level: 1, extra: true } }],
+  ] as const)(
+    "%s alone republishes the chunk with its stored vector and embeds nothing",
+    async (_what, change) => {
+      const s = source();
+      s.documents = [base];
+      await s.build();
+      const before = writes();
+      s.documents = [{ ...base, ...change }];
+      const next = embedder();
+      const report = await s.build(next.embedDocuments);
+      expect(next.calls).toHaveLength(0);
+      expect(writes()).toBeGreaterThan(before);
+      expect(report).toMatchObject({ documents: 1, chunks: 1, skipped: 0 });
+      const [chunk] = newest();
+      expect(chunk).toMatchObject({ ...change, embedding: [1, 0, 0] });
+    },
+  );
+
+  it("the same title, url and metadata, as another object, writes nothing", async () => {
+    const s = source();
+    s.documents = [base];
+    await s.build();
+    const before = writes();
+    s.documents = [{ ...base, metadata: { team: "ops", level: 1 } }];
+    const report = await s.build();
+    expect(writes()).toBe(before);
+    expect(report.skipped).toBe(1);
+  });
+});
+
+describe("a scope that shrinks or grows", () => {
+  const two = { source: "a.md", text: "# One\nvault one\n\n# Two\nvault two" };
+  const one = { source: "a.md", text: "# One\nvault one" };
+  const other = { source: "b.md", text: "tyres soup" };
+
+  it("a document that lost a chunk is republished and not skipped, the rest is skipped, nothing is embedded", async () => {
+    const s = source();
+    s.documents = [two, other];
+    await s.build();
+    s.documents = [one, other];
+    const next = embedder();
+    const report = await s.build(next.embedDocuments);
+    expect(next.calls).toHaveLength(0);
+    expect(report).toMatchObject({ documents: 2, chunks: 2, skipped: 1 });
+    expect(newest().map((c) => `${String(c.source_id)}#${String(c.chunk_index)}`)).toEqual([
+      "a.md#0",
+      "b.md#0",
+    ]);
+  });
+
+  it("a document that is gone is gone from the new generation", async () => {
+    const s = source();
+    s.documents = [one, other];
+    await s.build();
+    s.documents = [one];
+    await s.build();
+    expect(newest().map((c) => c.source_id)).toEqual(["a.md"]);
+  });
+
+  it("a document that grew a chunk is republished and not skipped", async () => {
+    const s = source();
+    s.documents = [one, other];
+    await s.build();
+    s.documents = [two, other];
+    const report = await s.build();
+    expect(report.skipped).toBe(1);
+    expect(newest()).toHaveLength(3);
+  });
+
+  it("the first build of an empty scope still makes its pointer, and a second one writes nothing", async () => {
+    const s = source();
+    s.documents = [];
+    expect(await s.build()).toMatchObject({ documents: 0, chunks: 0, skipped: 0 });
+    expect(pointers()).toHaveLength(1);
+    expect(Number(pointers()[0]?.active_generation)).toBeGreaterThan(0);
+    const before = writes();
+    await s.build();
+    expect(writes()).toBe(before);
+  });
+
+  it("deletes nothing on a scope's first build, and the generations before the previous on a later one", async () => {
+    const s = source();
+    s.documents = [{ source: "a.md", text: "vault one" }];
+    await s.build();
+    expect(deletes()).toBe(0);
+    s.documents = [{ source: "a.md", text: "vault two" }];
+    await s.build();
+    expect(deletes()).toBe(1);
+  });
+});
+
+describe("an aborted call", () => {
+  const aborted = (() => {
+    const stop = new AbortController();
+    stop.abort(new Error("stopped"));
+    return stop.signal;
+  })();
+  const half = { tenantId: "only-a-tenant" };
+
+  it("stops before it reads the scope, or its documents, or asks the cluster", async () => {
+    const s = source();
+    await expect(s.retrieveFor(half, aborted)).rejects.toThrow("stopped");
+    await expect(s.armsFor(half, aborted)).rejects.toThrow("stopped");
+    await expect(s.buildFor(half, aborted)).rejects.toThrow("stopped");
+    expect(s.documentsRead).toBe(0);
+    expect(cluster.log.filter((l) => l.path !== "/agboss_rag_chunks")).toHaveLength(0);
+  });
+
+  it("stops after reading the stored chunks, before it pays for an embedding", async () => {
+    const seed = source();
+    seed.documents = [{ source: "a.md", text: "vault one" }];
+    await seed.build();
+    const stop = new AbortController();
+    const stopping: OpenSearchRequester = {
+      request: async (request) => {
+        const answer = await cluster.request(request);
+        if (request.path.endsWith("/_search")) stop.abort(new Error("stopped"));
+        return answer;
+      },
+    };
+    const s = new Probe(stopping, { dimensions: 3 });
+    s.documents = [{ source: "a.md", text: "vault two" }];
+    const calls = embedder();
+    await expect(s.build(calls.embedDocuments, stop.signal)).rejects.toThrow("stopped");
+    expect(calls.calls).toHaveLength(0);
+  });
+
+  it("stops after the embedding, before it stages a thing or cleans up one", async () => {
+    const s = source();
+    s.documents = [{ source: "a.md", text: "vault one" }];
+    const stop = new AbortController();
+    const calls = embedder();
+    const embed = async (texts: readonly string[]) => {
+      const answer = await calls.embedDocuments(texts);
+      stop.abort(new Error("stopped"));
+      return answer;
+    };
+    const before = cluster.log.length;
+    const written = writes();
+    await expect(s.build(embed, stop.signal)).rejects.toThrow("stopped");
+    // the pointer was read, and nothing else was asked of the cluster
+    expect(cluster.log.slice(before).map((l) => l.method)).toEqual(["GET"]);
+    expect(writes()).toBe(written);
+    expect(deletes()).toBe(0);
+  });
+});
+
+describe("a scope's key", () => {
+  it("is both a tenant and a scope id, or neither: any other is refused naming that", async () => {
+    const s = source();
+    for (const key of [
+      { tenantId: "t" },
+      { scopeId: "s" },
+      { tenantId: "", scopeId: "s" },
+      { tenantId: "t", scopeId: "" },
+    ]) {
+      const failure = await s.buildFor(key).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(TypeError);
+      expect((failure as Error).message).toBe(
+        "OpenSearchHybridRagSource: a scope names its tenant and its id (non-empty), or neither (shared)",
+      );
+    }
+  });
+
+  it("neither is the shared corpus: its rows have an empty tenant and an empty scope, under the class's corpus", async () => {
+    const s = source();
+    s.documents = [{ source: "a.md", text: "vault one" }];
+    await s.buildFor({});
+    const [chunk] = newest();
+    expect(chunk).toMatchObject({ corpus_name: "Probe", tenant_id: "", scope_id: "" });
+    expect(pointers()[0]).toMatchObject({ corpus_name: "Probe", tenant_id: "", scope_id: "" });
+  });
+
+  it("a pair is that tenant's scope", async () => {
+    const s = source();
+    s.documents = [{ source: "a.md", text: "vault one" }];
+    await s.buildFor({ tenantId: "acme", scopeId: "docs" });
+    expect(newest()[0]).toMatchObject({ tenant_id: "acme", scope_id: "docs" });
+  });
+});
+
+describe("the source's own facts", () => {
+  it("serves BM25 and full text, dense up to 16000 in three similarities, and a metadata filter", () => {
+    expect(OpenSearchHybridRagSource.capabilities).toEqual({
+      lexical: ["bm25", "full-text"],
+      dense: { maxDimensions: 16_000, similarities: ["cosine", "dot", "l2"] },
+      metadataFilter: true,
+    });
+  });
+
+  it("reads a scope's documents from options.directory, and says so when there is none", async () => {
+    class Bare extends OpenSearchHybridRagSource {
+      build() {
+        return this.index({ ...scope, signal, embedDocuments: embedder().embedDocuments });
+      }
+    }
+    await expect(new Bare(cluster, { dimensions: 3 }).build()).rejects.toThrow(
+      "OpenSearchHybridRagSource: index() reads a scope's documents from options.directory — give one, or override documentsOf",
+    );
+  });
+
+  it("the fingerprint holds the chunk length: the default is 800, another length is another fingerprint", async () => {
+    const s = source();
+    s.documents = [{ source: "a.md", text: "vault one" }];
+    await s.build();
+    const byDefault = await s.fingerprint();
+    const explicit = await new Probe(cluster, { dimensions: 3, maxChunkLength: 800 }).fingerprint();
+    const shorter = await new Probe(cluster, { dimensions: 3, maxChunkLength: 400 }).fingerprint();
+    expect(explicit).toBe(byDefault);
+    expect(shorter).not.toBe(byDefault);
   });
 });

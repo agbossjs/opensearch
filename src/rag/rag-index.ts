@@ -53,34 +53,42 @@ export interface BuildReport {
   readonly skipped: number;
 }
 
-/** What of the documents differs from the stored chunks: new text (to embed), or the same text with another title, url or metadata. */
-function changesOf(chunks: readonly Chunk[], stored: ReadonlyMap<string, StoredChunk>) {
-  const rowOf = (c: Chunk): StoredChunk | undefined => stored.get(keyOfChunk(c.source, c.index));
-  const toEmbed = chunks.filter((c) => rowOf(c)?.sha !== c.sha);
-  const touched = chunks.filter((c) => {
-    const row = rowOf(c);
-    return (
-      row?.sha === c.sha &&
-      (row.title !== c.title || row.url !== c.url || !isDeepStrictEqual(row.metadata, c.metadata))
-    );
-  });
-  return { toEmbed, touched, rowOf };
+/** A chunk and the vector of its stored row when its text is unchanged (`undefined`: it is to be embedded). */
+interface Planned {
+  readonly chunk: Chunk;
+  readonly reused: readonly number[] | undefined;
 }
 
-/** Every chunk with its vector: freshly embedded, or the stored one of an unchanged chunk. */
-function withVectorsOf(
-  chunks: readonly Chunk[],
-  toEmbed: readonly Chunk[],
-  vectors: readonly Float32Array[],
-  rowOf: (c: Chunk) => StoredChunk | undefined,
-) {
-  const fresh = new Map(
-    toEmbed.map((c, at) => [keyOfChunk(c.source, c.index), vectors[at]] as const),
-  );
-  return chunks.map((c) => ({
-    ...c,
-    vector: Array.from(fresh.get(keyOfChunk(c.source, c.index)) ?? rowOf(c)?.embedding ?? []),
-  }));
+/** What of the documents differs from the stored chunks: new text (to embed), or the same text with another title, url or metadata. */
+function changesOf(chunks: readonly Chunk[], stored: ReadonlyMap<string, StoredChunk>) {
+  const plan: Planned[] = [];
+  const touched: Chunk[] = [];
+  for (const chunk of chunks) {
+    const row = stored.get(keyOfChunk(chunk.source, chunk.index));
+    if (row?.sha !== chunk.sha) {
+      plan.push({ chunk, reused: undefined });
+      continue;
+    }
+    plan.push({ chunk, reused: row.embedding });
+    if (
+      row.title !== chunk.title ||
+      row.url !== chunk.url ||
+      !isDeepStrictEqual(row.metadata, chunk.metadata)
+    )
+      touched.push(chunk);
+  }
+  const toEmbed = plan.filter((p) => p.reused === undefined).map((p) => p.chunk);
+  return { toEmbed, touched, plan };
+}
+
+/** Every chunk with its vector: freshly embedded (in order), or the stored one of an unchanged chunk. */
+function withVectorsOf(plan: readonly Planned[], vectors: readonly Float32Array[]) {
+  const fresh = vectors.values();
+  return plan.map(({ chunk, reused }) => {
+    if (reused !== undefined) return { ...chunk, vector: [...reused] };
+    // Stryker disable next-line ArrayDeclaration: `vectorsOf` checked one vector per chunk to embed, so the iterator is never spent here
+    return { ...chunk, vector: Array.from(fresh.next().value ?? []) };
+  });
 }
 
 /** What a build publishes: its staged lines, its generation and the pointer it replaces. */
@@ -103,7 +111,6 @@ async function published(
   try {
     await staged(requester, shape, p.lines, signal);
     await visible(requester, shape, signal);
-    signal.throwIfAborted();
     await swapped(
       requester,
       shape,
@@ -135,7 +142,7 @@ export async function builtScope(
     pointer === undefined
       ? new Map<string, StoredChunk>()
       : await storedOf(requester, shape, rows, pointer.generation, signal);
-  const { toEmbed, touched, rowOf } = changesOf(chunks, stored);
+  const { toEmbed, touched, plan } = changesOf(chunks, stored);
   const report = skippedOf(build.documents, chunks, stored, [...toEmbed, ...touched]);
   // nothing changed (and no chunk has gone): not one embedding call, not one write
   const unchanged = toEmbed.length === 0 && touched.length === 0 && stored.size === chunks.length;
@@ -146,7 +153,7 @@ export async function builtScope(
   signal.throwIfAborted();
   const active = pointer?.generation ?? 0;
   const generation = nextGenerationOf(active);
-  const lines = chunkLines(shape, rows, generation, withVectorsOf(chunks, toEmbed, vectors, rowOf));
+  const lines = chunkLines(shape, rows, generation, withVectorsOf(plan, vectors));
   await published(requester, { shape, rows, pointer, generation, chunks, lines }, signal);
   // the previous generation stays one build: a reader that read the pointer just before the swap still finds it whole
   if (active > 0) await deletedGenerations(requester, shape, rows, { lt: active }, signal);

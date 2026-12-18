@@ -35,6 +35,8 @@ export const SHARDS = {
       "tests/rag/opensearch-rag-build.test.ts",
       "tests/rag/opensearch-rag-retrieve.test.ts",
       "tests/rag/opensearch-rag-contract.test.ts",
+      // the source's start (`onInit`: the check, the migration)
+      "tests/rag/opensearch-rag-schema.test.ts",
     ],
     timeoutMS: 180_000,
   },
