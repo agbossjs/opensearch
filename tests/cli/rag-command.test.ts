@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ExitCode, runCommand, type CommandIo } from "../../src/cli.js";
+import { ExitCode, runCommand, USAGE, type CommandIo } from "../../src/cli.js";
 import { OpenSearchRagSchemaError } from "../../src/errors.js";
 import type { MigrateOpenSearchRagOptions } from "../../src/rag/migrate-rag.js";
 
@@ -193,5 +193,62 @@ describe("migrate", () => {
     const r = run(["migrate", "--help"]);
     expect(await r.done).toBe(ExitCode.Ok);
     expect(r.out[0]).toContain("usage: agboss-opensearch migrate");
+  });
+});
+
+describe("the command line's words", () => {
+  it("no command and an unknown command are usage errors that say so, first, then the usage", async () => {
+    const none = run([]);
+    expect(await none.done).toBe(ExitCode.Usage);
+    expect(none.err[0]).toMatch(
+      /^no command \(the commands: migrate\)\nusage: agboss-opensearch migrate/u,
+    );
+    const other = run(["frobnicate"]);
+    expect(await other.done).toBe(ExitCode.Usage);
+    expect(other.err[0]).toMatch(
+      /^unknown command \(the commands: migrate\)\nusage: agboss-opensearch migrate/u,
+    );
+    expect(other.err[0]).not.toContain("frobnicate");
+  });
+
+  it("-h and --help, anywhere on the line, print the usage and exit 0, even with no valid command", async () => {
+    for (const argv of [
+      ["-h"],
+      ["--help"],
+      ["migrate", "-h"],
+      ["nonsense", "--help"],
+      ["migrate", "--index", "i", "-h"],
+    ]) {
+      const r = run(argv);
+      expect(await r.done, argv.join(" ")).toBe(ExitCode.Ok);
+      expect(r.out).toEqual([USAGE]);
+      expect(r.err).toEqual([]);
+      expect(r.seen).toHaveLength(0);
+    }
+  });
+
+  it("a line with neither flag is no request for help", async () => {
+    const r = run(["migrate", "--index", "help", "--dimensions", "3"]);
+    expect(await r.done).toBe(ExitCode.Ok);
+    expect(r.seen).toHaveLength(1);
+  });
+
+  it("a failure that is no Error is reported as a failed migration, exit 1", async () => {
+    const lines: string[] = [];
+    const io: CommandIo = {
+      env: { OPENSEARCH_URL: "http://h" },
+      out: () => undefined,
+      err: (line) => lines.push(line),
+    };
+    const refusing = {
+      then: (_resolve: unknown, reject: (reason: unknown) => void) => {
+        reject("a plain value with http://u:topsecret@h");
+      },
+    };
+    const code = await runCommand(["migrate", "--index", "i", "--dimensions", "3"], io, {
+      migrate: () => refusing as never,
+    });
+    expect(code).toBe(ExitCode.Failed);
+    expect(lines).toEqual(["the migration failed"]);
   });
 });
