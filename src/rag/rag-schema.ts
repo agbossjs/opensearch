@@ -39,6 +39,9 @@ const IndexInfo = z.record(
     .loose(),
 );
 
+/** The method of an embedding field that has none. */
+const NO_METHOD: { readonly space_type?: string; readonly engine?: string } = {};
+
 /** What of the index differs from the shape (a sentence), or `undefined` when it is the same. */
 export function mismatchOf(info: unknown, shape: RagIndexShape): string | undefined {
   const parsed = IndexInfo.safeParse(info);
@@ -52,10 +55,9 @@ export function mismatchOf(info: unknown, shape: RagIndexShape): string | undefi
   if (embedding === undefined) return "the index has no embedding field";
   if (Number(embedding.dimension) !== shape.dimensions)
     return `the index holds vectors of ${String(embedding.dimension)} dimensions, not ${String(shape.dimensions)}`;
-  const space = embedding.method?.space_type;
+  const { space_type: space, engine } = embedding.method ?? NO_METHOD;
   if (space !== spaceTypeOf(shape.similarity))
     return `the index compares by ${String(space)}, not ${spaceTypeOf(shape.similarity)} (${shape.similarity})`;
-  const engine = embedding.method?.engine;
   if (engine !== shape.engine)
     return `the index's knn engine is ${String(engine)}, not ${shape.engine}`;
   return undefined;
@@ -124,7 +126,8 @@ export async function migratedRagIndex(
 }
 
 function isAlreadyExists(body: unknown): boolean {
-  return JSON.stringify(body ?? "").includes("resource_already_exists_exception");
+  const text = JSON.stringify(body) as string | undefined;
+  return text?.includes("resource_already_exists_exception") === true;
 }
 
 const hashOf = (parts: readonly unknown[]): string =>
