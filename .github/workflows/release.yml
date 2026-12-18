@@ -1,0 +1,156 @@
+name: Release
+
+# agbossjs/opensearch#4 — @agboss/opensearch to npm, a car of the train after the core (agbossjs/agboss#691),
+# published with the `NPM_TOKEN` secret of the `npm` environment, as the other cars.
+#
+# A pushed tag `opensearch-vX.Y.Z` publishes `@agboss/opensearch@X.Y.Z` with provenance, only when:
+#   - the tag is the package's version, and the commit is on `main`;
+#   - the `@agboss/core` the package is tested on (its exact devDependency) is on npm and is the one
+#     the peer dependency names (`^X.Y.Z`), and the package is not private
+#     (`scripts/release/release-plan.mjs`);
+#   - the full CI (`ci.yml`: the check and the fault suite) passed on a push of this exact commit
+#     (`scripts/release/ci-gate.mjs`, which waits while it runs).
+# A version already on npm from this commit is left as it is (a re-run); from another commit, the
+# run fails. Pull requests that touch the release path, and a manual dispatch, run the dry run:
+# `npm publish --dry-run`, never a publish.
+#
+# Authentication is the secret `NPM_TOKEN` of the `npm` environment (`NODE_AUTH_TOKEN`, written into
+# .npmrc by actions/setup-node's `registry-url`); `id-token: write` is for the npm provenance only.
+# The maintainer pushes the tag (agbossjs/agboss RELEASE_CHECKLIST.md).
+
+on:
+  push:
+    tags: ["opensearch-v[0-9]+.[0-9]+.[0-9]+"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/ci.yml
+      - scripts/release/**
+      - package.json
+      - package-lock.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    name: dry run (npm publish --dry-run)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: The release plan (problems of the release moment are reported, not refused)
+        run: node scripts/release/release-plan.mjs --dry-run
+
+      - name: Build
+        run: npm run build
+
+      # npm refuses a dry run over a published version (after a release, until the next bump), and a
+      # private package: it is dry-run as X.Y.Z-dry-run.<run id>, not private, on this runner only
+      - name: The dry run's version
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          npm pkg delete private
+          version="$(node -p "require('./package.json').version")"
+          if npm view "@agboss/opensearch@$version" version > /dev/null 2>&1; then
+            npm pkg set "version=$version-dry-run.$RUN_ID"
+            echo "@agboss/opensearch@$version is on npm: dry-run as $version-dry-run.$RUN_ID"
+          fi
+
+      - name: npm publish --dry-run
+        run: npm publish --dry-run --access public --tag dry-run
+
+  publish:
+    name: publish @agboss/opensearch
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/opensearch-v')
+    runs-on: ubuntu-latest
+    # ci-gate waits for main's CI on this commit (the fault suite's shards take about 45 min)
+    timeout-minutes: 120
+    environment: npm
+    permissions:
+      contents: read
+      actions: read # the CI runs of this commit
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: The tag, the version and the core
+        run: node scripts/release/release-plan.mjs --tag "$GITHUB_REF_NAME"
+
+      - name: The commit is on main
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main"
+            exit 1
+          }
+
+      - name: CI passed on this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release/ci-gate.mjs --sha "$GITHUB_SHA" --workflow ci.yml --timeout-minutes 100
+
+      - name: Build and pack
+        id: pack
+        run: |
+          npm run build
+          npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/pack.json"
+          # npm 10 prints a list, npm 11+ an object by package name
+          echo "integrity=$(node -p "const p = require(process.argv[1]); (Array.isArray(p) ? p[0] : Object.values(p)[0]).integrity" "$RUNNER_TEMP/pack.json")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish (skipped when this commit's version is on npm already)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.pack.outputs.version }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "::error::the npm environment has no NPM_TOKEN secret"; exit 1; }
+          if found="$(npm view "@agboss/opensearch@$VERSION" gitHead 2>/dev/null)" && [ -n "$(npm view "@agboss/opensearch@$VERSION" version 2>/dev/null)" ]; then
+            if [ "$found" = "$GITHUB_SHA" ]; then
+              echo "@agboss/opensearch@$VERSION is on npm from $GITHUB_SHA already: nothing to publish"
+              exit 0
+            fi
+            echo "::error::@agboss/opensearch@$VERSION is on npm from ${found:-an unknown commit}, not $GITHUB_SHA"
+            exit 1
+          fi
+          npm publish --provenance --access public
+
+      - name: The registry serves what was packed
+        env:
+          VERSION: ${{ steps.pack.outputs.version }}
+          PACKED: ${{ steps.pack.outputs.integrity }}
+        run: |
+          for _ in $(seq 60); do
+            listed="$(npm view "@agboss/opensearch@$VERSION" dist.integrity 2>/dev/null || true)"
+            if [ "$listed" = "$PACKED" ]; then echo "@agboss/opensearch@$VERSION: $listed"; exit 0; fi
+            sleep 15
+          done
+          echo "::error::the registry lists ${listed:-nothing} for @agboss/opensearch@$VERSION, packed $PACKED"
+          exit 1

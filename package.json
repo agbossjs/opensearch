@@ -1,0 +1,92 @@
+{
+  "name": "@agboss/opensearch",
+  "version": "0.1.3",
+  "description": "Hybrid-search (BM25 + kNN) RAG connector for AGBoss HarnessDSL agents on the official OpenSearch client: a RagSource with reader-atomic incremental re-indexing, strict tenant and scope isolation, GDPR erasure, and zero-SDK AWS SigV4 for managed domains.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "author": "Pavel Ravvich <hello@agboss.dev> (https://github.com/pavelravvich)",
+  "homepage": "https://agboss.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agbossjs/opensearch.git"
+  },
+  "bugs": {
+    "url": "https://github.com/agbossjs/opensearch/issues"
+  },
+  "keywords": [
+    "agboss",
+    "harnessdsl",
+    "opensearch",
+    "rag",
+    "hybrid-search",
+    "bm25",
+    "knn",
+    "ai-agents"
+  ],
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "main": "./dist/index.js",
+  "bin": {
+    "agboss-opensearch": "./bin/agboss-opensearch.js"
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p .",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "check:suppressions": "node scripts/check-suppressions.mjs && node scripts/stryker-disables.mjs",
+    "check:root": "node scripts/check-root.mjs",
+    "check:types": "node scripts/check-types.mjs",
+    "check:knip": "knip",
+    "check:static": "npm run check:root && npm run format:check && npm run check:suppressions && npm run check:types && npm run lint && npm run typecheck && npm run check:knip && npm run check:api && npm run check:docs",
+    "check": "npm run check:static && npm test",
+    "test:mutation": "stryker run",
+    "check:api": "npm run build && node scripts/api-report.mjs",
+    "api:update": "npm run build && node scripts/api-report.mjs --write",
+    "check:docs": "npm run build && node scripts/check-docs.mjs"
+  },
+  "peerDependencies": {
+    "@agboss/core": "^0.1.3"
+  },
+  "dependencies": {
+    "@opensearch-project/opensearch": "^3.5.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@agboss/cli": "0.1.3",
+    "@agboss/core": "0.1.3",
+    "@eslint/js": "^9.39.5",
+    "@microsoft/api-extractor": "^7.61.0",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/instrumenter": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "@types/node": "^22.20.5",
+    "eslint": "^9.39.5",
+    "knip": "~6.38.0",
+    "prettier": "^3.9.10",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.1",
+    "vitest": "^3.2.7"
+  }
+}

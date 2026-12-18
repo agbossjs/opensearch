@@ -1,0 +1,27 @@
+// Unused files and dependencies fail `npm run check:static` (agbossjs/agboss#205 AC2, as the core's
+// knip.jsonc; agbossjs/agboss#1213). Every ignore says why.
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  // Unused exports are not checked, as in the core: modules export to their tests by design.
+  "rules": {
+    "exports": "off",
+    "types": "off",
+    "nsExports": "off",
+    "nsTypes": "off",
+    "duplicates": "off",
+    "enumMembers": "off",
+  },
+  // `diff` is the system tool scripts/api-report.mjs shows a stale report with, not a package
+  "ignoreBinaries": ["diff"],
+  // the CLI scripts/check-types.mjs resolves by path (`agboss check` writes the flow types of the e2e test's application)
+  "ignoreDependencies": ["@agboss/cli"],
+  "entry": [
+    "src/index.ts",
+    // the package's CLI (package.json#bin) and its migrations command
+    "bin/*.js",
+    "scripts/*.mjs",
+    "eslint.tests.js",
+    "vitest.*.config.ts",
+  ],
+  "project": ["src/**/*.ts", "bin/**/*.js", "tests/**/*.ts", "scripts/**/*.mjs"],
+}

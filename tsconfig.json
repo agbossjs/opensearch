@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "src",
+    "tests",
+    "vitest.config.ts",
+    "vitest.faults.config.ts",
+    "vitest.mutation.config.ts",
+    "eslint.config.js",
+    ".agboss/types.d.ts"
+  ]
+}
