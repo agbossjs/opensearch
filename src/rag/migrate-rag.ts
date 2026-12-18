@@ -59,6 +59,7 @@ export async function migrateOpenSearchRag(
   try {
     return await migrateOnRequester(connection, options);
   } finally {
-    await connection.onDestroy();
+    // a script has no clock to bound a close with: every request is done, the sockets are destroyed
+    connection.onAbandon();
   }
 }

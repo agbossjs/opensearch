@@ -1,4 +1,10 @@
-import { DataKey, DataKind, ErasureAction, type DataMap, type DataMapCollection } from "@agboss/core";
+import {
+  DataKey,
+  DataKind,
+  ErasureAction,
+  type DataMap,
+  type DataMapCollection,
+} from "@agboss/core";
 import { DEFAULT_INDEX } from "./rag-schema.js";
 
 /**

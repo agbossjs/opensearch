@@ -8,11 +8,13 @@ import { resolvedSettings } from "../../src/connection/settings.js";
  *     -e OPENSEARCH_JAVA_OPTS=-Xmx512m opensearchproject/opensearch:2.19.0
  *   export AGBOSS_OPENSEARCH_TEST_URL=http://127.0.0.1:9200
  */
-export const LIVE_URL = process.env["AGBOSS_OPENSEARCH_TEST_URL"];
+export const LIVE_URL = process.env.AGBOSS_OPENSEARCH_TEST_URL;
 export const hasCluster = LIVE_URL !== undefined && LIVE_URL !== "";
 
 export function liveConnection(): OpenSearchConnection {
-  return new OpenSearchConnection(resolvedSettings({ url: LIVE_URL ?? "", requestTimeout: 30_000 }));
+  return new OpenSearchConnection(
+    resolvedSettings({ url: LIVE_URL ?? "", requestTimeout: 30_000 }),
+  );
 }
 
 let counter = 0;

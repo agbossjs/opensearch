@@ -1,3 +1,5 @@
+import type { Clock } from "@agboss/core";
+
 /**
  * What the RAG source needs of a connection (agbossjs/opensearch#1): one HTTP request to the cluster. A narrow port, so
  * the source never touches the client's internals and a test's fake is a dozen lines.
@@ -26,6 +28,8 @@ export interface OpenSearchResponse {
 
 /** The port. */
 export interface OpenSearchRequester {
+  /** The application's clock, when the connection has one (a script has none): what a wait and a timestamp read. */
+  readonly clock?: Clock | undefined;
   /** `true` for Amazon OpenSearch Serverless: no `_refresh`, no `wait_for`, no index settings. */
   readonly isServerless: boolean;
   request(request: OpenSearchRequest): Promise<OpenSearchResponse>;

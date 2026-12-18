@@ -3,8 +3,7 @@ import { AGBossError } from "@agboss/core";
 /** The errors of `@agboss/opensearch`: each an `AGBossError` with a stable `code`. */
 
 /** The command that makes the index, as the errors name it (a Kubernetes init Job). */
-export const RAG_MIGRATE_COMMAND =
-  "npx agboss-opensearch migrate --index <name> --dimensions <n>";
+export const RAG_MIGRATE_COMMAND = "npx agboss-opensearch migrate --index <name> --dimensions <n>";
 
 /** The connection's settings are unusable: the message names the setting, never a secret. */
 export class OpenSearchSettingsError extends AGBossError {

@@ -14,19 +14,31 @@ const signal = new AbortController().signal;
 const lexical = { language: "simple" };
 const dense = { embeddingModel: "m", dimensions: 3, similarity: "cosine" as const };
 const policyOf = (
-  fusion: ResolvedRagRetrievalPolicy extends infer P ? (P extends { fusion: infer F } ? F : never) : never,
+  fusion: ResolvedRagRetrievalPolicy extends infer P
+    ? P extends { fusion: infer F }
+      ? F
+      : never
+    : never,
 ): ResolvedRagRetrievalPolicy => ({ mode: "hybrid", lexical, dense, fusion, candidatesPerArm: 10 });
 const RRF = policyOf({ strategy: "rrf", k: 60, weights: { lexical: 1, dense: 1 } });
 
 class Probe extends OpenSearchHybridRagSource {
   documents: Record<string, readonly RagDocument[]> = {};
-  run(query: string, options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]> & { retrieval?: ResolvedRagRetrievalPolicy }) {
+  run(
+    query: string,
+    options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]> & {
+      retrieval?: ResolvedRagRetrievalPolicy;
+    },
+  ) {
     return this.retrieve(query, { topK: 5, signal, ...options });
   }
   arms(query: string, options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]>) {
     return this.retrieveArms(query, { topK: 5, signal, ...options });
   }
-  build(key: { tenantId?: string; scopeId?: string }, vectorOf: (t: string) => number[] = () => [0, 0, 1]) {
+  build(
+    key: { tenantId?: string; scopeId?: string },
+    vectorOf: (t: string) => number[] = () => [0, 0, 1],
+  ) {
     return this.index({
       ...key,
       signal,
@@ -85,7 +97,11 @@ describe("hybrid retrieval", () => {
     };
     for (const policy of [
       RRF,
-      policyOf({ strategy: "weighted", normalization: "min-max", weights: { lexical: 1, dense: 2 } }),
+      policyOf({
+        strategy: "weighted",
+        normalization: "min-max",
+        weights: { lexical: 1, dense: 2 },
+      }),
       policyOf({ strategy: "weighted", normalization: "rank", weights: { lexical: 2, dense: 1 } }),
     ]) {
       const arms = await s.arms("E-4711 vault", { ...options, retrieval: policy });
@@ -132,7 +148,9 @@ describe("hybrid retrieval", () => {
         queryVector: Float32Array.from([1, 0, 0]),
       })
       .catch(() => undefined);
-    const sent = cluster.log.slice(before).find((l) => l.path.endsWith("/_search") && l.query?.["search_pipeline"] !== undefined);
+    const sent = cluster.log
+      .slice(before)
+      .find((l) => l.path.endsWith("/_search") && l.query?.search_pipeline !== undefined);
     expect(sent?.query).toEqual({ search_pipeline: "my pipe/1" });
     expect(JSON.stringify(sent?.body)).toContain('"hybrid"');
     expect(cluster.log.slice(before).some((l) => l.path.endsWith("/_msearch"))).toBe(false);
@@ -151,7 +169,10 @@ describe("scope isolation", () => {
 
   it("another tenant holding 200 identical cosine-1.0 vectors never starves this tenant's kNN arm", async () => {
     s.documents = {
-      noisy: Array.from({ length: 200 }, (_u, i) => ({ source: `n${String(i)}.md`, text: `noise ${String(i)}` })),
+      noisy: Array.from({ length: 200 }, (_u, i) => ({
+        source: `n${String(i)}.md`,
+        text: `noise ${String(i)}`,
+      })),
       quiet: [{ source: "mine.md", text: "my only passage" }],
     };
     await s.build({ tenantId: "noisy", scopeId: "noisy" }, () => [1, 0, 0]);
@@ -177,7 +198,9 @@ describe("scope isolation", () => {
       queryVector: Float32Array.from([0, 0, 1]),
     });
     const body = JSON.stringify(cluster.log.find((l) => l.path.endsWith("/_search"))?.body);
-    expect(body).toContain('"knn":{"embedding":{"vector":[0,0,1],"k":5,"filter":{"bool":{"filter":');
+    expect(body).toContain(
+      '"knn":{"embedding":{"vector":[0,0,1],"k":5,"filter":{"bool":{"filter":',
+    );
     expect(body).toContain('{"term":{"tenant_id":"t"}}');
     expect(body).toContain('{"term":{"scope_id":"t"}}');
   });
@@ -201,7 +224,9 @@ describe("metadata filter", () => {
     await s.build({ tenantId: "t", scopeId: "t" });
   });
   const find = async (filter: unknown) =>
-    (await s.run("vault", { tenantId: "t", scopeId: "t", filter: filter as never })).results.map((r) => r.source);
+    (await s.run("vault", { tenantId: "t", scopeId: "t", filter: filter as never })).results.map(
+      (r) => r.source,
+    );
 
   it("matches a special-character string byte for byte, an integer, a boolean and null (absent)", async () => {
     expect(await find({ team: "a/b:c" })).toEqual(["a.md"]);
@@ -225,7 +250,11 @@ describe("policy checks", () => {
     await s.build({ tenantId: "t", scopeId: "t" });
     const at = { tenantId: "t", scopeId: "t" };
     await expect(
-      s.run("x", { ...at, retrieval: { mode: "dense", dense }, queryVector: Float32Array.from([1]) }),
+      s.run("x", {
+        ...at,
+        retrieval: { mode: "dense", dense },
+        queryVector: Float32Array.from([1]),
+      }),
     ).rejects.toThrow(/dimensions/u);
     await expect(
       s.run("x", {
@@ -243,14 +272,19 @@ describe("policy checks", () => {
     const stop = new AbortController();
     stop.abort(new Error("stop"));
     cluster.log.length = 0;
-    await expect(s.run("x", { tenantId: "t", scopeId: "t", signal: stop.signal })).rejects.toThrow("stop");
+    await expect(s.run("x", { tenantId: "t", scopeId: "t", signal: stop.signal })).rejects.toThrow(
+      "stop",
+    );
     expect(cluster.log).toHaveLength(0);
   });
 });
 
 describe("erasure and fingerprint", () => {
   beforeEach(async () => {
-    s.documents = { a: [{ source: "x.md", text: "vault" }], b: [{ source: "y.md", text: "vault" }] };
+    s.documents = {
+      a: [{ source: "x.md", text: "vault" }],
+      b: [{ source: "y.md", text: "vault" }],
+    };
     await s.build({ tenantId: "a", scopeId: "s1" });
     await s.build({ tenantId: "a", scopeId: "s2" });
     await s.build({ tenantId: "b", scopeId: "s1" });
@@ -258,7 +292,10 @@ describe("erasure and fingerprint", () => {
     await s.build({});
   });
   const del = (o: { tenantId: string; scopeId?: string }) =>
-    (s as unknown as { deleteScope(o: unknown): Promise<number> }).deleteScope({ ...o, scope: "tenant" });
+    (s as unknown as { deleteScope(o: unknown): Promise<number> }).deleteScope({
+      ...o,
+      scope: "tenant",
+    });
   const read = async (tenantId: string, scopeId: string) =>
     (await s.run("vault", { tenantId, scopeId })).results.length;
 
@@ -283,7 +320,7 @@ describe("erasure and fingerprint", () => {
     await del({ tenantId: "a", scopeId: "s1" });
     const kinds = cluster.log
       .filter((l) => l.path.endsWith("_delete_by_query"))
-      .map((l) => JSON.stringify(l.body).match(/"record_kind":"(\w+)"/u)?.[1]);
+      .map((l) => /"record_kind":"(\w+)"/u.exec(JSON.stringify(l.body))?.[1]);
     expect(kinds).toEqual(["pointer", "chunk"]);
   });
 

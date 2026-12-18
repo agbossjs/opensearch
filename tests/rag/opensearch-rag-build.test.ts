@@ -1,7 +1,10 @@
 import type { ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
-import { OpenSearchConcurrentIndexError, OpenSearchInvalidDimensionsError } from "../../src/errors.js";
+import {
+  OpenSearchConcurrentIndexError,
+  OpenSearchInvalidDimensionsError,
+} from "../../src/errors.js";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
 import type { RagDocument } from "../../src/rag/rag-documents.js";
 import { OpenSearchHybridRagSource } from "../../src/rag/opensearch-hybrid-rag-source.js";
@@ -97,9 +100,13 @@ describe("an unchanged re-index (AC3)", () => {
     const report = await s.build(next.embedDocuments);
     expect(next.calls).toEqual([["tyres soup and bread"]]);
     expect(report.skipped).toBe(1);
-    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d["record_kind"] === "chunk");
-    const vault = chunks.find((d) => d["source_id"] === "a.md" && d["scope_generation"] === Math.max(...chunks.map((c) => Number(c["scope_generation"]))));
-    expect(vault?.["embedding"]).toEqual([1, 0, 0]);
+    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "chunk");
+    const vault = chunks.find(
+      (d) =>
+        d.source_id === "a.md" &&
+        d.scope_generation === Math.max(...chunks.map((c) => Number(c.scope_generation))),
+    );
+    expect(vault?.embedding).toEqual([1, 0, 0]);
   });
 });
 
@@ -132,9 +139,9 @@ describe("reader atomicity (AC4)", () => {
       s.documents = [{ source: "a.md", text }];
       await s.build();
     }
-    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d["record_kind"] === "chunk");
+    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "chunk");
     expect(chunks).toHaveLength(2);
-    expect(new Set(chunks.map((c) => c["text"]))).toEqual(new Set(["vault two", "vault three"]));
+    expect(new Set(chunks.map((c) => c.text))).toEqual(new Set(["vault two", "vault three"]));
   });
 
   it("a second build that loses the swap throws OpenSearchConcurrentIndexError and removes only its own chunks", async () => {
@@ -156,8 +163,8 @@ describe("reader atomicity (AC4)", () => {
     await expect(loser.build()).rejects.toBeInstanceOf(OpenSearchConcurrentIndexError);
     const texts = cluster
       .docsOf("agboss_rag_chunks")
-      .filter((d) => d["record_kind"] === "chunk")
-      .map((d) => d["text"]);
+      .filter((d) => d.record_kind === "chunk")
+      .map((d) => d.text);
     expect(texts).not.toContain("vault loser");
     expect(texts).toContain("vault winner");
     expect((await s.run("vault", [1, 0, 0])).results.map((r) => r.text)).toEqual(["vault winner"]);
@@ -175,8 +182,8 @@ describe("reader atomicity (AC4)", () => {
     await expect(s.build(embedder().embedDocuments, abort.signal)).rejects.toThrow("stop");
     cluster.before = () => undefined;
     expect((await s.run("vault", [1, 0, 0])).results.map((r) => r.text)).toEqual(["vault old"]);
-    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d["record_kind"] === "chunk");
-    expect(chunks.map((c) => c["text"])).toEqual(["vault old"]);
+    const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "chunk");
+    expect(chunks.map((c) => c.text)).toEqual(["vault old"]);
   });
 });
 
@@ -189,7 +196,7 @@ describe("Serverless", () => {
     expect(cluster.count("/_refresh")).toBe(0);
     expect(cluster.count("/_count")).toBeGreaterThan(0);
     const deletes = cluster.log.filter((l) => l.path.endsWith("_delete_by_query"));
-    expect(deletes.every((d) => d.query?.["refresh"] === false)).toBe(true);
+    expect(deletes.every((d) => d.query?.refresh === false)).toBe(true);
   });
 });
 
@@ -198,7 +205,12 @@ describe("embedded vectors", () => {
     const s = source();
     s.documents = [{ source: "a.md", text: "vault door" }];
     const wrong = () =>
-      Promise.resolve({ vectors: [Float32Array.from([1, 2])], tokens: 1, costUsd: usd(0), usage: [] });
+      Promise.resolve({
+        vectors: [Float32Array.from([1, 2])],
+        tokens: 1,
+        costUsd: usd(0),
+        usage: [],
+      });
     await expect(s.build(wrong)).rejects.toBeInstanceOf(OpenSearchInvalidDimensionsError);
     expect(cluster.docsOf("agboss_rag_chunks")).toHaveLength(0);
   });

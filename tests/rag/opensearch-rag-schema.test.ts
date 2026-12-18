@@ -43,7 +43,11 @@ describe("the shape", () => {
           properties: { embedding: { method: { space_type: string } } };
         }
       ).properties.embedding.method.space_type;
-    expect([space("cosine"), space("dot"), space("l2")]).toEqual(["cosinesimil", "innerproduct", "l2"]);
+    expect([space("cosine"), space("dot"), space("l2")]).toEqual([
+      "cosinesimil",
+      "innerproduct",
+      "l2",
+    ]);
   });
 
   it("makes the strict mapping of the spec with knn on", () => {
@@ -54,10 +58,23 @@ describe("the shape", () => {
     expect(body.settings).toEqual({ index: { knn: true } });
     expect(body.mappings.dynamic).toBe("strict");
     expect(Object.keys(body.mappings.properties)).toEqual([
-      "record_kind", "corpus_name", "tenant_id", "scope_id", "scope_generation", "active_generation",
-      "scope_digest", "source_id", "chunk_index", "content_sha256", "text", "title", "url", "metadata", "embedding",
+      "record_kind",
+      "corpus_name",
+      "tenant_id",
+      "scope_id",
+      "scope_generation",
+      "active_generation",
+      "scope_digest",
+      "source_id",
+      "chunk_index",
+      "content_sha256",
+      "text",
+      "title",
+      "url",
+      "metadata",
+      "embedding",
     ]);
-    expect(body.mappings.properties["text"]).toEqual({ type: "text", analyzer: "english" });
+    expect(body.mappings.properties.text).toEqual({ type: "text", analyzer: "english" });
   });
 
   it("derives ids that differ per part (no concatenation collision) and are safe in a path", () => {
@@ -82,8 +99,12 @@ describe("migrate and check", () => {
     const cluster = new FakeCluster();
     await migrateOnRequester(cluster, { dimensions: 1536 });
     await expect(migrateOnRequester(cluster, { dimensions: 768 })).rejects.toThrow(/1536.*768/u);
-    await expect(migrateOnRequester(cluster, { dimensions: 1536, similarity: "l2" })).rejects.toThrow(/cosinesimil/u);
-    await expect(migrateOnRequester(cluster, { dimensions: 1536, engine: "faiss" })).rejects.toThrow(/lucene/u);
+    await expect(
+      migrateOnRequester(cluster, { dimensions: 1536, similarity: "l2" }),
+    ).rejects.toThrow(/cosinesimil/u);
+    await expect(
+      migrateOnRequester(cluster, { dimensions: 1536, engine: "faiss" }),
+    ).rejects.toThrow(/lucene/u);
     expect(cluster.log.some((l) => l.method === "DELETE")).toBe(false);
     expect(cluster.indices.has("agboss_rag_chunks")).toBe(true);
   });
@@ -109,7 +130,9 @@ describe("the source's start", () => {
     await migrateOnRequester(cluster, { dimensions: 4 });
     await expect(source.onInit()).rejects.toThrow(/4 dimensions, not 3/u);
     await migrateOnRequester(cluster, { dimensions: 3, indexName: "other" });
-    await expect(checkedRagIndex(cluster, checkedShape({ dimensions: 3, indexName: "other" }))).resolves.toBeUndefined();
+    await expect(
+      checkedRagIndex(cluster, checkedShape({ dimensions: 3, indexName: "other" })),
+    ).resolves.toBeUndefined();
   });
 
   it("under SchemaSetup.MigrateOnStart makes the index", async () => {

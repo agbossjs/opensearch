@@ -72,4 +72,3 @@ jobs:
 
       - name: Check (root, format, suppressions, lint, types, knip, API report, docs, the tests)
         run: npm run check
-

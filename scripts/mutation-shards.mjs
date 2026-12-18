@@ -40,7 +40,10 @@ export const SHARDS = {
   // the retrieval: the pointer read, the scope pre-filter, both arms, the filter, the fusion hand-over
   "rag-retrieve": {
     mutate: ["src/rag/rag-retrieve.ts", "src/rag/rag-query.ts"],
-    tests: ["tests/rag/opensearch-rag-retrieve.test.ts", "tests/rag/opensearch-rag-contract.test.ts"],
+    tests: [
+      "tests/rag/opensearch-rag-retrieve.test.ts",
+      "tests/rag/opensearch-rag-contract.test.ts",
+    ],
     timeoutMS: 120_000,
   },
   // the init-Job command

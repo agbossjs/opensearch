@@ -4,7 +4,11 @@ import { OpenSearchRagSchemaError } from "../../src/errors.js";
 import type { MigrateOpenSearchRagOptions } from "../../src/rag/migrate-rag.js";
 
 /** `agboss-opensearch migrate` (AC4, agbossjs/opensearch#1): flags, environment, output and exit codes, no credential printed. */
-function run(argv: string[], env: Record<string, string> = { OPENSEARCH_URL: "http://h:9200" }, migrate?: (o: MigrateOpenSearchRagOptions) => Promise<never>) {
+function run(
+  argv: string[],
+  env: Record<string, string> = { OPENSEARCH_URL: "http://h:9200" },
+  migrate?: (o: MigrateOpenSearchRagOptions) => Promise<never>,
+) {
   const out: string[] = [];
   const err: string[] = [];
   const io: CommandIo = { env, out: (l) => out.push(l), err: (l) => err.push(l) };
@@ -31,33 +35,74 @@ describe("migrate", () => {
     const r = run(["migrate", "--index", "my_idx", "--dimensions", "1536"]);
     expect(await r.done).toBe(ExitCode.Ok);
     expect(r.out).toEqual(["opensearch index my_idx ready: knn_vector(1536, cosine, lucene)"]);
-    expect(r.seen[0]).toMatchObject({ indexName: "my_idx", dimensions: 1536, connection: { url: "http://h:9200" } });
+    expect(r.seen[0]).toMatchObject({
+      indexName: "my_idx",
+      dimensions: 1536,
+      connection: { url: "http://h:9200" },
+    });
   });
 
   it("passes --engine, --similarity and the flags in --flag=value form", async () => {
-    const r = run(["migrate", "--index=i", "--dimensions=8", "--engine", "faiss", "--similarity=l2"]);
+    const r = run([
+      "migrate",
+      "--index=i",
+      "--dimensions=8",
+      "--engine",
+      "faiss",
+      "--similarity=l2",
+    ]);
     expect(await r.done).toBe(ExitCode.Ok);
     expect(r.out[0]).toBe("opensearch index i ready: knn_vector(8, l2, faiss)");
   });
 
   it("reads Basic and API-key credentials from the environment and AWS SigV4 from flags", async () => {
     const base = { OPENSEARCH_URL: "http://h" };
-    const basic = run(["migrate", "--index", "i", "--dimensions", "3"], { ...base, OPENSEARCH_USERNAME: "u", OPENSEARCH_PASSWORD: "p" });
+    const basic = run(["migrate", "--index", "i", "--dimensions", "3"], {
+      ...base,
+      OPENSEARCH_USERNAME: "u",
+      OPENSEARCH_PASSWORD: "p",
+    });
     await basic.done;
     expect(basic.seen[0]?.connection.auth).toEqual({ kind: "basic", username: "u", password: "p" });
-    const key = run(["migrate", "--index", "i", "--dimensions", "3"], { ...base, OPENSEARCH_API_KEY: "k" });
+    const key = run(["migrate", "--index", "i", "--dimensions", "3"], {
+      ...base,
+      OPENSEARCH_API_KEY: "k",
+    });
     await key.done;
     expect(key.seen[0]?.connection.auth).toEqual({ kind: "api-key", apiKey: "k" });
-    const aws = run(["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4", "--region", "eu-west-1", "--service", "aoss"], base);
+    const aws = run(
+      [
+        "migrate",
+        "--index",
+        "i",
+        "--dimensions",
+        "3",
+        "--aws-sigv4",
+        "--region",
+        "eu-west-1",
+        "--service",
+        "aoss",
+      ],
+      base,
+    );
     await aws.done;
-    expect(aws.seen[0]?.connection.auth).toEqual({ kind: "aws-sigv4", region: "eu-west-1", service: "aoss" });
+    expect(aws.seen[0]?.connection.auth).toEqual({
+      kind: "aws-sigv4",
+      region: "eu-west-1",
+      service: "aoss",
+    });
   });
 
   it("M2: a mismatch exits 1 naming both dimensions and printing no credential", async () => {
     const r = run(
       ["migrate", "--index", "i", "--dimensions", "768"],
       { OPENSEARCH_URL: "http://u:hunter2@h:9200" },
-      () => Promise.reject(new OpenSearchRagSchemaError("index i: the index holds vectors of 1536 dimensions, not 768 at http://u:hunter2@h:9200/i")),
+      () =>
+        Promise.reject(
+          new OpenSearchRagSchemaError(
+            "index i: the index holds vectors of 1536 dimensions, not 768 at http://u:hunter2@h:9200/i",
+          ),
+        ),
     );
     expect(await r.done).toBe(ExitCode.Failed);
     expect(r.err.join("\n")).toContain("1536");
@@ -72,14 +117,46 @@ describe("migrate", () => {
       [["migrate", "--index", "i"], { OPENSEARCH_URL: "http://h" }],
       [["migrate", "--index", "i", "--dimensions", "3"], {}],
       [["migrate", "--index", "i", "--dimensions", "x"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--engine", "nmslib"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--similarity", "x"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--password=secretvalue"], { OPENSEARCH_URL: "http://h" }],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3", "--engine", "nmslib"],
+        { OPENSEARCH_URL: "http://h" },
+      ],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3", "--similarity", "x"],
+        { OPENSEARCH_URL: "http://h" },
+      ],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3", "--password=secretvalue"],
+        { OPENSEARCH_URL: "http://h" },
+      ],
       [["migrate", "--index"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4=1", "--region", "r"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4", "--region", "r", "--service", "x"], { OPENSEARCH_URL: "http://h" }],
-      [["migrate", "--index", "i", "--dimensions", "3"], { OPENSEARCH_URL: "http://h", OPENSEARCH_USERNAME: "u" }],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4"],
+        { OPENSEARCH_URL: "http://h" },
+      ],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3", "--aws-sigv4=1", "--region", "r"],
+        { OPENSEARCH_URL: "http://h" },
+      ],
+      [
+        [
+          "migrate",
+          "--index",
+          "i",
+          "--dimensions",
+          "3",
+          "--aws-sigv4",
+          "--region",
+          "r",
+          "--service",
+          "x",
+        ],
+        { OPENSEARCH_URL: "http://h" },
+      ],
+      [
+        ["migrate", "--index", "i", "--dimensions", "3"],
+        { OPENSEARCH_URL: "http://h", OPENSEARCH_USERNAME: "u" },
+      ],
       [["frobnicate", "https://u:secretvalue@h"], {}],
       [[], {}],
     ];

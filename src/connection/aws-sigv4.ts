@@ -43,11 +43,13 @@ const hmac = (key: string | Uint8Array, data: string): Buffer =>
 
 /** RFC 3986 encoding of one path or query component, as SigV4 canonicalizes it. */
 const encoded = (text: string): string =>
-  encodeURIComponent(text).replace(/[!'()*]/gu, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  encodeURIComponent(text).replace(
+    /[!'()*]/gu,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
 
 /** `YYYYMMDD'T'HHMMSS'Z'`. */
-export const amzDateOf = (now: Date): string =>
-  now.toISOString().replace(/[:-]|\.\d{3}/gu, "");
+export const amzDateOf = (now: Date): string => now.toISOString().replace(/[:-]|\.\d{3}/gu, "");
 
 /** The canonical query: each name and value encoded, sorted by name then value. */
 export function canonicalQueryOf(url: URL): string {
@@ -115,7 +117,9 @@ export function environmentCredentials(
     const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
     if (!accessKeyId || !secretAccessKey)
       return Promise.reject(
-        new Error("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set: no credentials to sign with"),
+        new Error(
+          "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set: no credentials to sign with",
+        ),
       );
     return Promise.resolve({
       accessKeyId,

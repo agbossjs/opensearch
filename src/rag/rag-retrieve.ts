@@ -1,130 +1,24 @@
 import type {
   RagArmRetrievals,
-  RagRetrieval,
   RagRetrieveOptions,
   RagSearchResultDto,
-  ResolvedRagDense,
   ResolvedRagRetrievalPolicy,
 } from "@agboss/core/rag";
 import { fuseRetrievals } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { z } from "zod";
+import { resultsOf } from "./rag-hits.js";
+import { pointerOf } from "./rag-pointer.js";
+import { assertLanguage, vectorOf } from "./rag-policy.js";
 import { pathOf, type OpenSearchRequester } from "../connection/requester.js";
 import { OpenSearchResponseError } from "../errors.js";
-import {
-  hybridBody,
-  knnBody,
-  lexicalBody,
-  scopeFilterOf,
-  type ScopeRows,
-} from "./rag-query.js";
-import { pointerIdOf, type RagIndexShape } from "./rag-schema.js";
+import { hybridBody, knnBody, lexicalBody, scopeFilterOf, type ScopeRows } from "./rag-query.js";
+import type { RagIndexShape } from "./rag-schema.js";
 
 /**
  * One retrieval of `OpenSearchHybridRagSource`: the scope's pointer document names the generation to read (none: an
  * empty scope), and each arm reads that generation only — a complete snapshot of a build, before or after it, never half.
  */
-
-const Pointer = z.object({
-  _source: z.object({ active_generation: z.number() }).loose(),
-  _seq_no: z.number(),
-  _primary_term: z.number(),
-});
-
-/** A scope's pointer: its active generation and the version a swap compares. */
-export interface ScopePointer {
-  readonly generation: number;
-  readonly seqNo: number;
-  readonly primaryTerm: number;
-}
-
-/** The scope's pointer, or `undefined` when the scope was never indexed (or was erased). */
-export async function pointerOf(
-  requester: OpenSearchRequester,
-  shape: RagIndexShape,
-  rows: ScopeRows,
-  signal?: AbortSignal,
-): Promise<ScopePointer | undefined> {
-  const response = await requester.request({
-    method: "GET",
-    path: pathOf(shape.indexName, "_doc", pointerIdOf(rows.corpus, rows.tenantId, rows.scopeId)),
-    accept: [404],
-    ...(signal === undefined ? {} : { signal }),
-  });
-  if (response.status === 404) return undefined;
-  const parsed = Pointer.safeParse(response.body);
-  if (!parsed.success) throw new OpenSearchResponseError("a pointer document has an unexpected shape");
-  return {
-    generation: parsed.data._source.active_generation,
-    seqNo: parsed.data._seq_no,
-    primaryTerm: parsed.data._primary_term,
-  };
-}
-
-const Hit = z.object({
-  _score: z.number().nullable().optional(),
-  _source: z.object({
-    source_id: z.string(),
-    chunk_index: z.number(),
-    text: z.string(),
-    title: z.string().nullish(),
-    url: z.string().nullish(),
-    metadata: z
-      .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
-      .nullish(),
-  }),
-});
-const Hits = z.object({ hits: z.object({ hits: z.array(z.unknown()) }) });
-
-/** A hit as a result: its id `${source}#${chunkIndex}`, the source it cites, its text and score. */
-export function resultOf(raw: unknown): RagSearchResultDto {
-  const hit = Hit.parse(raw);
-  const s = hit._source;
-  return {
-    id: `${s.source_id}#${String(s.chunk_index)}`,
-    source: s.source_id,
-    text: s.text,
-    score: hit._score ?? 0,
-    ...(s.title == null ? {} : { title: s.title }),
-    ...(s.url == null ? {} : { url: s.url }),
-    ...(s.metadata == null || Object.keys(s.metadata).length === 0 ? {} : { metadata: s.metadata }),
-  };
-}
-
-const resultsOf = (body: unknown): readonly RagSearchResultDto[] =>
-  Hits.parse(body).hits.hits.map(resultOf);
-
-const EXPECTED_LANGUAGES = new Set(["simple"]);
-
-/** The lexical language a policy asks: the index's analyzer only (`"simple"` is the core's default and means it). */
-function assertLanguage(policy: ResolvedRagRetrievalPolicy, shape: RagIndexShape): void {
-  if (policy.mode === "dense") return;
-  const { language } = policy.lexical;
-  if (language === shape.analyzer || EXPECTED_LANGUAGES.has(language)) return;
-  throw new TypeError(
-    `OpenSearchHybridRagSource: the @Rag asks the lexical language "${language}", the index is searched with the analyzer "${shape.analyzer}"`,
-  );
-}
-
-/** The query's vector checked against the index: present, of its length, compared as the index does. */
-function vectorOf(
-  dense: ResolvedRagDense,
-  shape: RagIndexShape,
-  vector: Float32Array | undefined,
-): Float32Array {
-  if (dense.similarity !== shape.similarity)
-    throw new TypeError(
-      `OpenSearchHybridRagSource: the index compares vectors by ${shape.similarity}, the @Rag asks ${dense.similarity}`,
-    );
-  if (
-    vector?.length !== shape.dimensions ||
-    (dense.dimensions ?? shape.dimensions) !== shape.dimensions
-  )
-    throw new TypeError(
-      `OpenSearchHybridRagSource: the query's vector has ${String(vector?.length ?? 0)} dimensions, the index holds ${String(shape.dimensions)}`,
-    );
-  return vector;
-}
 
 /** What a retrieval needs besides the query. */
 export interface Retrieval {
@@ -204,7 +98,10 @@ async function armsOf(
   lexical: Record<string, unknown> | undefined,
   dense: Record<string, unknown>,
   signal: AbortSignal,
-): Promise<{ readonly lexical: readonly RagSearchResultDto[]; readonly dense: readonly RagSearchResultDto[] }> {
+): Promise<{
+  readonly lexical: readonly RagSearchResultDto[];
+  readonly dense: readonly RagSearchResultDto[];
+}> {
   const bodies = lexical === undefined ? [dense] : [lexical, dense];
   const response = await r.requester.request({
     method: "POST",
@@ -250,5 +147,3 @@ export async function retrievedArms(
     dense: { results: arms.dense, costUsd: usd(0) },
   };
 }
-
-export type { RagRetrieval };

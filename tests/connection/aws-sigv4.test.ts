@@ -27,7 +27,7 @@ describe("signAwsRequest", () => {
       now,
       signPayloadHash: false,
     });
-    expect(signed["authorization"]).toBe(
+    expect(signed.authorization).toBe(
       "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
     );
   });
@@ -44,8 +44,8 @@ describe("signAwsRequest", () => {
       now,
       signPayloadHash: false,
     });
-    expect(signed["authorization"]).toContain("SignedHeaders=content-type;host;x-amz-date");
-    expect(signed["authorization"]).toContain(
+    expect(signed.authorization).toContain("SignedHeaders=content-type;host;x-amz-date");
+    expect(signed.authorization).toContain(
       "Signature=ff11897932ad3f4e8b18135d722051e5ac45fc38421b1da7b9d196a0fe09473a",
     );
   });
@@ -65,10 +65,10 @@ describe("signAwsRequest", () => {
       "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862",
     );
     expect(signed["x-amz-security-token"]).toBe("TOKEN");
-    expect(signed["authorization"]).toContain(
+    expect(signed.authorization).toContain(
       "SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token",
     );
-    expect(signed["authorization"]).toContain("/us-east-1/aoss/aws4_request");
+    expect(signed.authorization).toContain("/us-east-1/aoss/aws4_request");
   });
 
   it("a different body, region, service or time gives a different signature", () => {
@@ -83,7 +83,7 @@ describe("signAwsRequest", () => {
       now,
     };
     const sig = (over: Partial<typeof base>) =>
-      signAwsRequest({ ...base, ...over })["authorization"]?.split("Signature=")[1];
+      signAwsRequest({ ...base, ...over }).authorization?.split("Signature=")[1];
     const one = sig({});
     expect(sig({})).toBe(one);
     expect(sig({ body: "b" })).not.toBe(one);
@@ -109,7 +109,11 @@ describe("environmentCredentials", () => {
       AWS_SECRET_ACCESS_KEY: "S",
       AWS_SESSION_TOKEN: "T",
     });
-    await expect(provider({})).resolves.toEqual({ accessKeyId: "A", secretAccessKey: "S", sessionToken: "T" });
+    await expect(provider({})).resolves.toEqual({
+      accessKeyId: "A",
+      secretAccessKey: "S",
+      sessionToken: "T",
+    });
     await expect(environmentCredentials({})({})).rejects.toThrow(/AWS_ACCESS_KEY_ID/u);
   });
 });

@@ -15,31 +15,33 @@ export interface ScopeRows {
 
 const METADATA_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
 
-/** The filter's clauses: a string, number or boolean is an exact `term`; `null` means the key is absent. */
+/** One filter entry as a clause: a string, number or boolean is an exact `term`; `null` means the key is absent. */
+function clauseOf(key: string, value: unknown): Record<string, unknown> {
+  if (!METADATA_KEY.test(key))
+    throw new TypeError(
+      `OpenSearchHybridRagSource: a filter key is 1 to 64 letters, digits, _ or -, not "${key}"`,
+    );
+  const field = `metadata.${key}`;
+  if (value === null) return { bool: { must_not: [{ exists: { field } }] } };
+  if (
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  )
+    return { term: { [field]: value } };
+  throw new TypeError(
+    `OpenSearchHybridRagSource: the filter value of "${key}" is a string, a finite number, a boolean or null`,
+  );
+}
+
+/** The filter's clauses. */
 export function metadataFiltersOf(filter: unknown): readonly Record<string, unknown>[] {
   if (filter === undefined || filter === null) return [];
   if (typeof filter !== "object" || Array.isArray(filter))
-    throw new TypeError("OpenSearchHybridRagSource: a filter is an object of metadata keys and values");
-  const clauses: Record<string, unknown>[] = [];
-  for (const [key, value] of Object.entries(filter)) {
-    if (!METADATA_KEY.test(key))
-      throw new TypeError(
-        `OpenSearchHybridRagSource: a filter key is 1 to 64 letters, digits, _ or -, not "${key}"`,
-      );
-    const field = `metadata.${key}`;
-    if (value === null) clauses.push({ bool: { must_not: [{ exists: { field } }] } });
-    else if (
-      typeof value === "string" ||
-      typeof value === "boolean" ||
-      (typeof value === "number" && Number.isFinite(value))
-    )
-      clauses.push({ term: { [field]: value } });
-    else
-      throw new TypeError(
-        `OpenSearchHybridRagSource: the filter value of "${key}" is a string, a finite number, a boolean or null`,
-      );
-  }
-  return clauses;
+    throw new TypeError(
+      "OpenSearchHybridRagSource: a filter is an object of metadata keys and values",
+    );
+  return Object.entries(filter).map(([key, value]) => clauseOf(key, value));
 }
 
 /** The scope's pre-filter of one generation, with the metadata filter. */
@@ -100,6 +102,6 @@ export function hybridBody(
   return {
     size,
     _source: SOURCE,
-    query: { hybrid: { queries: [lexical["query"], dense["query"]] } },
+    query: { hybrid: { queries: [lexical.query, dense.query] } },
   };
 }

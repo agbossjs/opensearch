@@ -1,5 +1,5 @@
 import { RagScope } from "@agboss/core/rag";
-import { dataMapContract, ragSourceContract } from "@agboss/core/testing/contracts";
+import { ragSourceContract } from "@agboss/core/testing/contracts";
 import { afterAll, beforeAll, describe } from "vitest";
 import type { OpenSearchConnection } from "../../src/connection/opensearch-connection.js";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";

@@ -16,7 +16,11 @@ export interface SigV4State {
   readonly now: () => Date;
 }
 
-type Built = ClientRequestArgs & { body?: string | Uint8Array | null; protocol: string; hostname: string };
+type Built = ClientRequestArgs & {
+  body?: string | Uint8Array | null;
+  protocol: string;
+  hostname: string;
+};
 
 /** The connection class for `state`. */
 export function sigV4ConnectionClass(state: SigV4State): typeof Connection {
@@ -31,7 +35,7 @@ export function sigV4ConnectionClass(state: SigV4State): typeof Connection {
       const headers: Record<string, string> = {};
       for (const [name, value] of Object.entries(request.headers ?? {}))
         if (value !== undefined) headers[name.toLowerCase()] = String(value);
-      delete headers["authorization"];
+      delete headers.authorization;
       const signed = signAwsRequest({
         method: request.method ?? "GET",
         url,

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   RagSource,
   type RagArmRetrievals,
@@ -11,9 +10,7 @@ import {
 } from "@agboss/core/rag";
 import { SchemaSetup } from "@agboss/core/stores";
 import { usd } from "@agboss/core/units";
-import { z } from "zod";
 import type { OpenSearchRequester } from "../connection/requester.js";
-import { pathOf } from "../connection/requester.js";
 import { OPENSEARCH_RAG_DATA_MAP } from "./rag-data-map.js";
 import {
   documentsIn,
@@ -23,6 +20,7 @@ import {
   type RagScopeKey,
 } from "./rag-documents.js";
 import { builtScope } from "./rag-index.js";
+import { erasedScope, fingerprintOf } from "./rag-scope-ops.js";
 import type { ScopeRows } from "./rag-query.js";
 import { retrieved, retrievedArms, type Retrieval } from "./rag-retrieve.js";
 import {
@@ -73,17 +71,6 @@ function rowsOf(corpus: string, key: RagScopeKey): ScopeRows {
     );
   return { corpus, tenantId, scopeId };
 }
-
-const Digests = z.object({
-  hits: z.object({
-    hits: z.array(
-      z.object({
-        _source: z.object({ scope_digest: z.string(), tenant_id: z.string(), scope_id: z.string() }),
-        sort: z.array(z.unknown()),
-      }),
-    ),
-  }),
-});
 
 /** What a source needs of its connection: the request port, and (when it can) its own setup. */
 export type OpenSearchRagConnection = OpenSearchRequester;
@@ -182,31 +169,11 @@ export class OpenSearchHybridRagSource<
    * The pointer documents go first, so a reader finds an empty scope at once; never the shared corpus.
    */
   protected override async deleteScope(options: RagDeleteOptions): Promise<number> {
-    const tenant = rowsOf(this.corpus, { tenantId: options.tenantId, scopeId: options.scopeId ?? "*" });
-    const scope = options.scopeId === undefined ? [] : [{ term: { scope_id: options.scopeId } }];
-    const where = (kind: "pointer" | "chunk") => ({
-      query: {
-        bool: {
-          filter: [
-            { term: { record_kind: kind } },
-            { term: { corpus_name: tenant.corpus } },
-            { term: { tenant_id: tenant.tenantId } },
-            ...scope,
-          ],
-        },
-      },
+    const tenant = rowsOf(this.corpus, {
+      tenantId: options.tenantId,
+      scopeId: options.scopeId ?? "*",
     });
-    const erase = async (kind: "pointer" | "chunk"): Promise<number> => {
-      const response = await this.connection.request({
-        method: "POST",
-        path: pathOf(this.shape.indexName, "_delete_by_query"),
-        query: { conflicts: "proceed", refresh: !this.connection.isServerless },
-        body: where(kind),
-      });
-      return z.object({ deleted: z.number() }).parse(response.body).deleted;
-    };
-    await erase("pointer");
-    return erase("chunk");
+    return erasedScope(this.connection, this.shape, tenant, options.scopeId);
   }
 
   /**
@@ -214,40 +181,12 @@ export class OpenSearchHybridRagSource<
    * chunk length.
    */
   override async fingerprint(): Promise<string> {
-    const digests: string[] = [];
-    let after: unknown[] | undefined;
-    for (;;) {
-      const response = await this.connection.request({
-        method: "POST",
-        path: pathOf(this.shape.indexName, "_search"),
-        body: {
-          size: 500,
-          _source: ["scope_digest", "tenant_id", "scope_id"],
-          query: {
-            bool: {
-              filter: [{ term: { record_kind: "pointer" } }, { term: { corpus_name: this.corpus } }],
-            },
-          },
-          sort: [{ tenant_id: "asc" }, { scope_id: "asc" }],
-          ...(after === undefined ? {} : { search_after: after }),
-        },
-      });
-      const { hits } = Digests.parse(response.body).hits;
-      for (const hit of hits)
-        digests.push(`${hit._source.tenant_id}\u001f${hit._source.scope_id}\u001f${hit._source.scope_digest}`);
-      const last = hits.at(-1)?.sort;
-      if (hits.length < 500 || last === undefined) break;
-      after = last;
-    }
-    const { dimensions, similarity, analyzer } = this.shape;
-    const identity = JSON.stringify([
-      digests.sort(),
-      dimensions,
-      similarity,
-      analyzer,
+    return fingerprintOf(
+      this.connection,
+      this.shape,
+      this.corpus,
       this.options.maxChunkLength ?? DEFAULT_CHUNK_LENGTH,
-    ]);
-    return createHash("sha256").update(identity).digest("hex");
+    );
   }
 
   /** A scope's documents: its folder's Markdown (`options.directory`); a subclass reads them from elsewhere. */
