@@ -26,11 +26,7 @@ function clauseOf(key: string, value: unknown): Record<string, unknown> {
     );
   const field = `metadata.${key}`;
   if (value === null) return { bool: { must_not: [{ exists: { field } }] } };
-  if (
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    (typeof value === "number" && Number.isFinite(value))
-  )
+  if (typeof value === "string" || typeof value === "boolean" || Number.isFinite(value))
     return { term: { [field]: value } };
   throw new TypeError(
     `OpenSearchHybridRagSource: the filter value of "${key}" is a string, a finite number, a boolean or null`,

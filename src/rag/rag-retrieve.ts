@@ -78,9 +78,7 @@ export async function retrieved(
   return fuseRetrievals(arms, policy.fusion, options.topK);
 }
 
-const MultiSearch = z.object({
-  responses: z.array(z.object({ error: z.unknown().optional() }).loose()),
-});
+const MultiSearch = z.object({ responses: z.array(z.record(z.string(), z.unknown())) });
 
 /** Both arms in ONE `_msearch` round trip: a missing lexical arm is an empty one. */
 async function armsOf(
@@ -92,23 +90,32 @@ async function armsOf(
   readonly lexical: readonly RagSearchResultDto[];
   readonly dense: readonly RagSearchResultDto[];
 }> {
-  const bodies = lexical === undefined ? [dense] : [lexical, dense];
+  const asked =
+    lexical === undefined
+      ? ([["dense", dense]] as const)
+      : ([
+          ["lexical", lexical],
+          ["dense", dense],
+        ] as const);
   const response = await r.requester.request({
     method: "POST",
     path: pathOf(r.shape.indexName, "_msearch"),
-    lines: bodies.flatMap((body) => [{}, body]),
+    lines: asked.flatMap(([, body]) => [{}, body]),
     signal,
   });
   const { responses } = MultiSearch.parse(response.body);
-  if (responses.length !== bodies.length)
+  if (responses.length !== asked.length)
     throw new OpenSearchResponseError("_msearch answered a different number of arms than asked");
   for (const one of responses)
     if (one.error !== undefined)
       throw new OpenSearchResponseError(`an arm of _msearch failed: ${JSON.stringify(one.error)}`);
-  const parsed = responses.map(resultsOf);
-  return lexical === undefined
-    ? { lexical: [], dense: parsed[0] ?? [] }
-    : { lexical: parsed[0] ?? [], dense: parsed[1] ?? [] };
+  const found = Object.fromEntries(
+    asked.map(([arm], at) => [arm, resultsOf(responses[at])] as const),
+  ) as {
+    readonly lexical?: readonly RagSearchResultDto[];
+    readonly dense: readonly RagSearchResultDto[];
+  };
+  return { lexical: [], ...found };
 }
 
 /** The two arms for the core to fuse (`retrieveArms`): each `options.topK` of the scope's passages, best first. */

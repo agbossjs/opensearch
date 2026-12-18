@@ -1,6 +1,8 @@
 import { fuseRetrievals, RagScope, type ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
+import type { OpenSearchRequester } from "../../src/connection/requester.js";
+import { knnBody, lexicalBody, metadataFiltersOf, scopeFilterOf } from "../../src/rag/rag-query.js";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
 import type { RagDocument } from "../../src/rag/rag-documents.js";
 import { OpenSearchHybridRagSource } from "../../src/rag/opensearch-hybrid-rag-source.js";
@@ -402,5 +404,178 @@ describe("erasure and fingerprint", () => {
     s.documents = { a: [{ source: "x.md", text: "vault changed" }] };
     await s.build({ tenantId: "a", scopeId: "s1" });
     expect(await s.fingerprint()).not.toBe(one);
+  });
+});
+
+describe("the queries", () => {
+  const rows = { corpus: "c", tenantId: "t", scopeId: "s" };
+
+  it("the scope's pre-filter names the kind, the corpus, the tenant, the scope and the generation, then the metadata", () => {
+    expect(scopeFilterOf(rows, 7, { team: "a" })).toEqual([
+      { term: { record_kind: "chunk" } },
+      { term: { corpus_name: "c" } },
+      { term: { tenant_id: "t" } },
+      { term: { scope_id: "s" } },
+      { term: { scope_generation: 7 } },
+      { term: { "metadata.team": "a" } },
+    ]);
+  });
+
+  it("the lexical arm is a BM25 match of the words, any of them, under the filter, ordered by score then place", () => {
+    const filter = [{ term: { a: 1 } }];
+    expect(lexicalBody("two words", filter, 4)).toEqual({
+      size: 4,
+      _source: ["source_id", "chunk_index", "text", "title", "url", "metadata"],
+      query: {
+        bool: { must: [{ match: { text: { query: "two words", operator: "or" } } }], filter },
+      },
+      sort: [{ _score: "desc" }, { source_id: "asc" }, { chunk_index: "asc" }],
+    });
+  });
+
+  it("the dense arm is the k nearest inside the filter, ordered the same way", () => {
+    const filter = [{ term: { a: 1 } }];
+    expect(knnBody(Float32Array.from([0.5, 1]), filter, 3)).toEqual({
+      size: 3,
+      _source: ["source_id", "chunk_index", "text", "title", "url", "metadata"],
+      query: { knn: { embedding: { vector: [0.5, 1], k: 3, filter: { bool: { filter } } } } },
+      sort: [{ _score: "desc" }, { source_id: "asc" }, { chunk_index: "asc" }],
+    });
+  });
+
+  it("a filter is none (undefined or null), or an object whose every entry says what it refuses", () => {
+    expect(metadataFiltersOf(undefined)).toEqual([]);
+    expect(metadataFiltersOf(null)).toEqual([]);
+    expect(metadataFiltersOf({ ok: true, n: 0, big: Number.MAX_VALUE })).toHaveLength(3);
+    expect(() => metadataFiltersOf("x")).toThrow(
+      "OpenSearchHybridRagSource: a filter is an object of metadata keys and values",
+    );
+    expect(() => metadataFiltersOf(["x"])).toThrow(/an object of metadata keys/u);
+    expect(() => metadataFiltersOf({ "a.b": 1 })).toThrow(
+      'OpenSearchHybridRagSource: a filter key is 1 to 64 letters, digits, _ or -, not "a.b"',
+    );
+    expect(() => metadataFiltersOf({ ["k".repeat(65)]: 1 })).toThrow(TypeError);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, { nested: 1 }, 1n, [1]])
+      expect(() => metadataFiltersOf({ k: bad })).toThrow(
+        'OpenSearchHybridRagSource: the filter value of "k" is a string, a finite number, a boolean or null',
+      );
+  });
+});
+
+describe("what a retrieval asks of the cluster", () => {
+  beforeEach(async () => {
+    s.documents = {
+      acme: [
+        { source: "a.md", text: "vault one" },
+        { source: "b.md", text: "vault two" },
+        { source: "c.md", text: "semantic vault three" },
+      ],
+    };
+    await s.build({ tenantId: "acme", scopeId: "acme" }, vec);
+  });
+  const at = { tenantId: "acme", scopeId: "acme", queryVector: Float32Array.from([1, 0, 0]) };
+  const english: ResolvedRagRetrievalPolicy = {
+    mode: "hybrid",
+    lexical: { language: "english" },
+    dense,
+    fusion: { strategy: "rrf", k: 60, weights: { lexical: 1, dense: 1 } },
+    candidatesPerArm: 10,
+  };
+  const asked = (path: string) => cluster.log.filter((l) => l.path.endsWith(path));
+
+  it("each arm of a hybrid retrieval asks for the larger of candidatesPerArm and topK, a dense or lexical one for topK", async () => {
+    cluster.log.length = 0;
+    await s.run("vault", { ...at, topK: 3, retrieval: RRF });
+    await s.run("vault", { ...at, topK: 20, retrieval: RRF });
+    const [few, many] = asked("/_msearch");
+    const sizes = (l: typeof few) =>
+      (l?.lines ?? []).filter((_x, i) => i % 2 === 1).map((b) => (b as { size: number }).size);
+    expect(sizes(few)).toEqual([10, 10]);
+    expect(sizes(many)).toEqual([20, 20]);
+    cluster.log.length = 0;
+    await s.run("vault", { ...at, topK: 3, retrieval: { mode: "dense", dense } });
+    await s.run("vault", { ...at, topK: 4, retrieval: { mode: "lexical", lexical } });
+    expect(asked("/_search").map((l) => (l.body as { size: number }).size)).toEqual([3, 4]);
+  });
+
+  it("posts every search and every multi-search", async () => {
+    cluster.log.length = 0;
+    await s.run("vault", { ...at, retrieval: RRF });
+    await s.run("vault", { ...at, retrieval: { mode: "dense", dense } });
+    expect(cluster.log.filter((l) => /_(m?search)$/u.test(l.path)).map((l) => l.method)).toEqual([
+      "POST",
+      "POST",
+    ]);
+  });
+
+  it("a query of no words, or of blanks, has no lexical arm: one body in the multi-search, the dense results answer", async () => {
+    for (const query of ["", "   \n\t"]) {
+      cluster.log.length = 0;
+      const got = await s.run(query, { ...at, retrieval: RRF });
+      expect(got.results.length).toBeGreaterThan(0);
+      expect(asked("/_msearch")[0]?.lines).toHaveLength(2);
+      const arms = await s.arms(query, { ...at, retrieval: RRF });
+      expect(arms.lexical.results).toEqual([]);
+      expect(arms.dense.results.length).toBeGreaterThan(0);
+      const lexicalOnly = await s.run(query, { ...at, retrieval: { mode: "lexical", lexical } });
+      expect(lexicalOnly.results).toEqual([]);
+    }
+    expect(asked("/_search")).toHaveLength(0);
+  });
+
+  it("a query with words has both arms, lexical first", async () => {
+    cluster.log.length = 0;
+    const arms = await s.arms("vault", { ...at, retrieval: RRF });
+    expect(asked("/_msearch")[0]?.lines).toHaveLength(4);
+    expect(arms.lexical.results.length).toBeGreaterThan(0);
+    expect(arms.dense.results.length).toBeGreaterThan(0);
+  });
+
+  it("retrieveArms is for a hybrid retrieval only, with the index's analyzer", async () => {
+    const message = "OpenSearchHybridRagSource: retrieveArms is for a hybrid retrieval";
+    await expect(s.arms("vault", { ...at })).rejects.toThrow(message);
+    await expect(s.arms("vault", { ...at, retrieval: { mode: "dense", dense } })).rejects.toThrow(
+      message,
+    );
+    await expect(
+      s.arms("vault", { ...at, retrieval: { mode: "lexical", lexical } }),
+    ).rejects.toThrow(message);
+    await expect(s.arms("vault", { ...at, retrieval: english })).rejects.toThrow(/english/u);
+  });
+
+  /** The cluster, its multi-search answer changed by `change`. */
+  const altered = (change: (body: { responses: unknown[] }) => unknown): OpenSearchRequester => ({
+    request: async (request) => {
+      const answer = await cluster.request(request);
+      return request.path.endsWith("/_msearch")
+        ? { ...answer, body: change(answer.body as { responses: unknown[] }) }
+        : answer;
+    },
+  });
+
+  it("refuses a multi-search that answers another number of arms", async () => {
+    const odd = new Probe(
+      altered((b) => ({ responses: b.responses.slice(1) })),
+      { dimensions: 3 },
+    );
+    await expect(odd.run("vault", { ...at, retrieval: RRF })).rejects.toThrow(
+      "_msearch answered a different number of arms than asked",
+    );
+  });
+
+  it("refuses a multi-search in which an arm failed, saying what", async () => {
+    const failing = new Probe(
+      altered((b) => ({ responses: [b.responses[0], { error: { type: "boom" } }] })),
+      { dimensions: 3 },
+    );
+    await expect(failing.run("vault", { ...at, retrieval: RRF })).rejects.toThrow(
+      'an arm of _msearch failed: {"type":"boom"}',
+    );
+    await expect(failing.arms("vault", { ...at, retrieval: RRF })).rejects.toThrow(/boom/u);
+  });
+
+  it("a filter of null is no filter", async () => {
+    const got = await s.run("vault", { ...at, filter: null as never });
+    expect(got.results).toHaveLength(3);
   });
 });
