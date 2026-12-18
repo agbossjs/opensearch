@@ -196,16 +196,15 @@ describe("generations", () => {
   });
 });
 
-describe("Serverless", () => {
-  it("polls the staged chunks' count in place of _refresh", async () => {
-    cluster.isServerless = true;
+describe("visibility", () => {
+  it("makes the staged chunks visible with one _refresh, and polls nothing (Serverless is unsupported)", async () => {
     const s = source();
     s.documents = [{ source: "a.md", text: "vault door" }];
     await s.build();
-    expect(cluster.count("/_refresh")).toBe(0);
-    expect(cluster.count("/_count")).toBeGreaterThan(0);
+    expect(cluster.count("/_refresh")).toBe(1);
+    expect(cluster.count("/_count")).toBe(0);
     const deletes = cluster.log.filter((l) => l.path.endsWith("_delete_by_query"));
-    expect(deletes.every((d) => d.query?.refresh === false)).toBe(true);
+    expect(deletes.every((d) => d.query?.refresh === true)).toBe(true);
   });
 });
 

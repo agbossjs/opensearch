@@ -8,7 +8,7 @@ import { FakeCluster } from "../support/fake-cluster.js";
 
 /**
  * Retrieval of `OpenSearchHybridRagSource` (agbossjs/opensearch#1) on the in-memory cluster: both arms in ONE
- * `_msearch`, the core's fusion of them, a scope's keys compared as given, the metadata filter, the pipeline pass-through.
+ * `_msearch`, the core's fusion of them, a scope's keys compared as given, the metadata filter, erasure of every generation. There is no server-side search pipeline.
  */
 const signal = new AbortController().signal;
 const lexical = { language: "simple" };
@@ -64,7 +64,7 @@ let s: Probe;
 beforeEach(async () => {
   cluster = new FakeCluster();
   await migrateOnRequester(cluster, { dimensions: 3 });
-  s = new Probe(cluster, { dimensions: 3, searchPipeline: undefined });
+  s = new Probe(cluster, { dimensions: 3 });
 });
 
 const vec = (text: string): number[] => (text.includes("semantic") ? [1, 0, 0] : [0, 0, 1]);
@@ -140,23 +140,18 @@ describe("hybrid retrieval", () => {
     expect(got.costUsd).toEqual(usd(0));
   });
 
-  it("with a searchPipeline sends ONE hybrid query naming the pipeline instead of the two arms", async () => {
-    const piped = new Probe(cluster, { dimensions: 3, searchPipeline: "my pipe/1" });
+  it("sends ONE _msearch for both arms and never names a search pipeline (the fusion is the @Rag's own)", async () => {
     const before = cluster.log.length;
-    await piped
-      .run("vault", {
-        tenantId: "acme",
-        scopeId: "acme",
-        retrieval: RRF,
-        queryVector: Float32Array.from([1, 0, 0]),
-      })
-      .catch(() => undefined);
-    const sent = cluster.log
-      .slice(before)
-      .find((l) => l.path.endsWith("/_search") && l.query?.search_pipeline !== undefined);
-    expect(sent?.query).toEqual({ search_pipeline: "my pipe/1" });
-    expect(JSON.stringify(sent?.body)).toContain('"hybrid"');
-    expect(cluster.log.slice(before).some((l) => l.path.endsWith("/_msearch"))).toBe(false);
+    await s.run("vault", {
+      tenantId: "acme",
+      scopeId: "acme",
+      retrieval: RRF,
+      queryVector: Float32Array.from([1, 0, 0]),
+    });
+    const sent = cluster.log.slice(before);
+    expect(sent.filter((l) => l.path.endsWith("/_msearch"))).toHaveLength(1);
+    expect(sent.some((l) => l.query?.search_pipeline !== undefined)).toBe(false);
+    expect(JSON.stringify(sent.map((l) => l.body))).not.toContain('"hybrid"');
   });
 });
 
@@ -218,9 +213,10 @@ describe("scope isolation", () => {
 });
 
 describe("metadata filter", () => {
-  const docs = [
+  const docs: RagDocument[] = [
     { source: "a.md", text: "vault one", metadata: { team: "a/b:c", n: 1, ok: true, gone: null } },
     { source: "b.md", text: "vault two", metadata: { team: "other", n: 2, ok: false, gone: "x" } },
+    { source: "c.md", text: "vault three", metadata: { team: "z" } },
   ];
   beforeEach(async () => {
     s.documents = { t: docs };
@@ -236,7 +232,27 @@ describe("metadata filter", () => {
     expect(await find({ team: "a" })).toEqual([]);
     expect(await find({ n: 2 })).toEqual(["b.md"]);
     expect(await find({ ok: true })).toEqual(["a.md"]);
-    expect(await find({ gone: null })).toEqual(["a.md"]);
+  });
+
+  it("an explicit null matches a chunk whose key is null or absent: must_not exists", async () => {
+    expect((await find({ gone: null })).sort()).toEqual(["a.md", "c.md"]);
+    expect(await find({ team: "z", gone: null })).toEqual(["c.md"]);
+    cluster.log.length = 0;
+    await find({ gone: null });
+    const sent = JSON.stringify(cluster.log.map((l) => l.lines ?? l.body));
+    expect(sent).toContain('{"bool":{"must_not":[{"exists":{"field":"metadata.gone"}}]}}');
+  });
+
+  it("an undefined property gives no clause at all: it is left out, never a null or a term", async () => {
+    expect((await find({ team: "a/b:c", region: undefined })).sort()).toEqual(["a.md"]);
+    expect((await find({ region: undefined })).sort()).toEqual(["a.md", "b.md", "c.md"]);
+    expect((await find({ gone: undefined })).sort()).toEqual(["a.md", "b.md", "c.md"]);
+    cluster.log.length = 0;
+    await find({ team: "other", region: undefined });
+    const sent = JSON.stringify(cluster.log.map((l) => l.lines ?? l.body));
+    expect(sent).toContain('{"term":{"metadata.team":"other"}}');
+    expect(sent).not.toContain("metadata.region");
+    expect(sent).not.toContain("must_not");
   });
 
   it("refuses a key or a value it cannot match exactly", async () => {
@@ -312,6 +328,63 @@ describe("erasure and fingerprint", () => {
     expect(await read("b", "s1")).toBe(1);
     await expect(del({ tenantId: "" })).rejects.toThrow(TypeError);
     expect((await s.run("vault", {})).results).toHaveLength(1);
+  });
+
+  it("erases EVERY generation of the scope in one call: the active one, the retained previous one, an orphaned staging one and the pointer", async () => {
+    // two builds leave generation N-1 retained beside the active one
+    s.documents = { a: [{ source: "x.md", text: "vault first" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    s.documents = { a: [{ source: "x.md", text: "vault second" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    s.documents = { a: [{ source: "x.md", text: "vault third" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    // a crashed build's staged chunk, above the active generation, never swapped in
+    const scopeChunks = () =>
+      cluster.docsOf("agboss_rag_chunks").filter((d) => d.tenant_id === "a" && d.scope_id === "s1");
+    const generations = new Set(
+      scopeChunks()
+        .filter((d) => d.record_kind === "chunk")
+        .map((d) => d.scope_generation),
+    );
+    const active = Math.max(...[...generations].map(Number));
+    await cluster.request({
+      method: "PUT",
+      path: "/agboss_rag_chunks/_doc/orphan-staging",
+      body: {
+        record_kind: "chunk",
+        corpus_name: "Probe",
+        tenant_id: "a",
+        scope_id: "s1",
+        scope_generation: active + 12345,
+        source_id: "x.md",
+        chunk_index: 0,
+        text: "vault orphan",
+        embedding: [0, 0, 1],
+      },
+    });
+    const kinds = () => scopeChunks().map((d) => d.record_kind);
+    expect(kinds()).toContain("pointer");
+    expect(generations.size).toBeGreaterThanOrEqual(2);
+    expect(scopeChunks().filter((d) => d.record_kind === "chunk")).toHaveLength(
+      generations.size + 1,
+    );
+
+    const deleted = await del({ tenantId: "a", scopeId: "s1" });
+
+    expect(deleted).toBe(generations.size + 1);
+    expect(scopeChunks()).toEqual([]);
+    expect(await read("a", "s1")).toBe(0);
+    // a sibling scope of the tenant and another tenant keep theirs
+    expect(await read("a", "s2")).toBe(1);
+    expect(await read("b", "s1")).toBe(1);
+  });
+
+  it("a tenant erasure (no scope id) likewise removes every generation of every scope of it", async () => {
+    s.documents = { a: [{ source: "x.md", text: "vault changed" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    await del({ tenantId: "a" });
+    expect(cluster.docsOf("agboss_rag_chunks").filter((d) => d.tenant_id === "a")).toEqual([]);
+    expect(await read("b", "s1")).toBe(1);
   });
 
   it("deletes the pointer before the chunks, so a reader finds an empty scope at once", async () => {

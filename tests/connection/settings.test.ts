@@ -13,7 +13,6 @@ describe("resolvedSettings", () => {
       url: "https://h:9200",
       requestTimeout: 10_000,
       closeTimeout: 5_000,
-      isServerless: false,
     });
     expect(s.auth).toEqual({ kind: "api-key", apiKey: "K" });
   });

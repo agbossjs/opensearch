@@ -7,7 +7,7 @@ import { withoutPasswords } from "./redaction.js";
  * `agboss-opensearch migrate --index <name> --dimensions <n> [--engine lucene|faiss] [--similarity cosine|dot|l2]`: makes
  * (or checks) the kNN index of `OpenSearchHybridRagSource`, for a Kubernetes init Job. The cluster is `OPENSEARCH_URL`
  * with `OPENSEARCH_USERNAME` / `OPENSEARCH_PASSWORD` or `OPENSEARCH_API_KEY`, or `--aws-sigv4 --region <r> [--service
- * es|aoss]` (credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`). Exit code 0 when the
+ * es]` (credentials from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`). Exit code 0 when the
  * index is ready, 1 when the run failed or the index differs, 2 for a wrong command line. Credentials are never printed.
  */
 
@@ -29,7 +29,7 @@ export const USAGE = `usage: agboss-opensearch migrate --index <name> --dimensio
   Makes the knn index of @agboss/opensearch's OpenSearchHybridRagSource when it is absent, and checks it when it
   exists (an index of another dimension, similarity or engine fails and is never changed). The cluster is
   OPENSEARCH_URL, with OPENSEARCH_USERNAME and OPENSEARCH_PASSWORD, or OPENSEARCH_API_KEY; or --aws-sigv4
-  --region <region> [--service es|aoss] with the AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN
+  --region <region> [--service es] with the AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN
   variables. The flags: --index, --dimensions, --engine, --similarity, --aws-sigv4, --region, --service, --help (-h).`;
 
 /** The command's seams: the migration, a test's own. */

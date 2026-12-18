@@ -1,9 +1,8 @@
 import { randomInt } from "node:crypto";
-import { seconds } from "@agboss/core/units";
 import { z } from "zod";
 import { pathOf, type OpenSearchRequester } from "../connection/requester.js";
 import { OpenSearchConcurrentIndexError, OpenSearchResponseError } from "../errors.js";
-import { scopeTerms, type Chunk } from "./rag-chunks.js";
+import type { Chunk } from "./rag-chunks.js";
 import type { ScopeRows } from "./rag-query.js";
 import type { ScopePointer } from "./rag-pointer.js";
 import { chunkIdOf, pointerIdOf, type RagIndexShape } from "./rag-schema.js";
@@ -25,8 +24,6 @@ export function nextGenerationOf(active: number): number {
 }
 
 const BULK_BATCH = 200;
-const VISIBLE_POLL_MS = 250;
-const VISIBLE_BOUND_MS = 30_000;
 
 export function chunkLines(
   shape: RagIndexShape,
@@ -84,39 +81,13 @@ export async function staged(
   }
 }
 
-const Count = z.object({ count: z.number() });
-
-/** The staged chunks made visible to search: a refresh, or (Serverless has none) a poll of their count. */
+/** The staged chunks made visible to search: one `_refresh` of the index. */
 export async function visible(
   requester: OpenSearchRequester,
   shape: RagIndexShape,
-  rows: ScopeRows,
-  staged: { readonly generation: number; readonly expected: number },
   signal: AbortSignal,
 ): Promise<void> {
-  if (!requester.isServerless) {
-    await requester.request({ method: "POST", path: pathOf(shape.indexName, "_refresh"), signal });
-    return;
-  }
-  const { clock } = requester;
-  if (clock === undefined)
-    throw new OpenSearchResponseError(
-      "Serverless has no _refresh: the connection needs the application's Clock (deps: [Clock]) to wait for the staged chunks",
-    );
-  const deadline = clock.monotonicNow() + VISIBLE_BOUND_MS;
-  for (;;) {
-    const response = await requester.request({
-      method: "POST",
-      path: pathOf(shape.indexName, "_count"),
-      body: { query: { bool: { filter: scopeTerms(rows, staged.generation) } } },
-      signal,
-    });
-    if (Count.parse(response.body).count >= staged.expected) return;
-    if (clock.monotonicNow() > deadline)
-      throw new OpenSearchResponseError("the staged chunks did not become visible in time");
-    await clock.sleep(seconds(VISIBLE_POLL_MS / 1000), signal);
-    signal.throwIfAborted();
-  }
+  await requester.request({ method: "POST", path: pathOf(shape.indexName, "_refresh"), signal });
 }
 
 /** Deletes a scope's chunks of generations in `range` (`conflicts: proceed`). */
@@ -130,7 +101,7 @@ export async function deletedGenerations(
   const response = await requester.request({
     method: "POST",
     path: pathOf(shape.indexName, "_delete_by_query"),
-    query: { conflicts: "proceed", refresh: !requester.isServerless },
+    query: { conflicts: "proceed", refresh: true },
     body: {
       query: {
         bool: {

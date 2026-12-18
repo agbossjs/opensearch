@@ -12,7 +12,7 @@ import { pointerOf } from "./rag-pointer.js";
 import { assertLanguage, vectorOf } from "./rag-policy.js";
 import { pathOf, type OpenSearchRequester } from "../connection/requester.js";
 import { OpenSearchResponseError } from "../errors.js";
-import { hybridBody, knnBody, lexicalBody, scopeFilterOf, type ScopeRows } from "./rag-query.js";
+import { knnBody, lexicalBody, scopeFilterOf, type ScopeRows } from "./rag-query.js";
 import type { RagIndexShape } from "./rag-schema.js";
 
 /**
@@ -25,7 +25,6 @@ export interface Retrieval {
   readonly requester: OpenSearchRequester;
   readonly shape: RagIndexShape;
   readonly rows: ScopeRows;
-  readonly searchPipeline: string | undefined;
 }
 
 type Options = RagRetrieveOptions<unknown> & { readonly policy: ResolvedRagRetrievalPolicy };
@@ -45,19 +44,17 @@ async function searched(
   r: Retrieval,
   body: Record<string, unknown>,
   signal: AbortSignal,
-  query?: Readonly<Record<string, string>>,
 ): Promise<readonly RagSearchResultDto[]> {
   const response = await r.requester.request({
     method: "POST",
     path: pathOf(r.shape.indexName, "_search"),
     body,
     signal,
-    ...(query === undefined ? {} : { query }),
   });
   return resultsOf(response.body);
 }
 
-/** A retrieval under a lexical, dense or hybrid policy; hybrid is the source's own pipeline or the core's fusion of two arms. */
+/** A retrieval under a lexical, dense or hybrid policy; hybrid is the core's fusion of two arms. */
 export async function retrieved(
   r: Retrieval,
   query: string,
@@ -77,13 +74,6 @@ export async function retrieved(
   const dense = knnBody(vector, filter, size);
   if (policy.mode === "dense") return searched(r, dense, options.signal);
   const lexical = lexicalOf(query, filter, size);
-  if (r.searchPipeline !== undefined)
-    return searched(
-      r,
-      hybridBody(lexical ?? lexicalBody(" ", filter, size), dense, options.topK),
-      options.signal,
-      { search_pipeline: r.searchPipeline },
-    );
   const arms = await armsOf(r, lexical, dense, options.signal);
   return fuseRetrievals(arms, policy.fusion, options.topK);
 }

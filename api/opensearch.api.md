@@ -97,7 +97,7 @@ export type OpenSearchAuth = {
 } | {
     readonly kind: "aws-sigv4";
     readonly region: string;
-    readonly service?: "es" | "aoss";
+    readonly service?: "es";
     readonly credentials?: AwsCredentials | AwsCredentialsProvider;
 };
 
@@ -118,15 +118,13 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
     readonly client: Client;
     readonly clock: Clock | undefined;
     // (undocumented)
-    readonly isServerless: boolean;
-    // (undocumented)
     onAbandon(): void;
     // (undocumented)
     onDestroy(): Promise<void>;
     // (undocumented)
     onInit(): Promise<void>;
     ping(): Promise<void>;
-    static provide(options: OpenSearchConnectionOptions): readonly Provider[];
+    static providers(options: OpenSearchConnectionOptions): readonly Provider[];
     request(request: OpenSearchRequest): Promise<OpenSearchResponse>;
 }
 
@@ -151,12 +149,11 @@ export interface OpenSearchHybridRagOptions {
     readonly indexName?: string;
     readonly indexSetup?: SchemaSetup;
     readonly maxChunkLength?: number;
-    readonly searchPipeline?: string;
     readonly similarity?: OpenSearchSimilarity;
 }
 
 // @public
-export class OpenSearchHybridRagSource<TFilter = Readonly<Record<string, string | number | boolean | null>>> extends RagSource<TFilter> {
+export class OpenSearchHybridRagSource<TFilter = Readonly<Record<string, string | number | boolean | null | undefined>>> extends RagSource<TFilter> {
     constructor(connection: OpenSearchRagConnection, options: OpenSearchHybridRagOptions);
     static readonly capabilities: RagCapabilities;
     // (undocumented)
@@ -226,8 +223,6 @@ export interface OpenSearchRequest {
 
 // @public
 export interface OpenSearchRequester {
-    readonly clock?: Clock | undefined;
-    readonly isServerless: boolean;
     // (undocumented)
     request(request: OpenSearchRequest): Promise<OpenSearchResponse>;
 }
@@ -339,15 +334,13 @@ export interface ResolvedOpenSearchSettings {
     } | {
         readonly kind: "aws-sigv4";
         readonly region: string;
-        readonly service: "es" | "aoss";
+        readonly service: "es";
         readonly credentials: AwsCredentials | AwsCredentialsProvider | undefined;
     };
     // (undocumented)
     readonly caCert: string | undefined;
     // (undocumented)
     readonly closeTimeout: number;
-    // (undocumented)
-    readonly isServerless: boolean;
     // (undocumented)
     readonly requestTimeout: number;
     // (undocumented)
@@ -364,7 +357,6 @@ export type SecretText = string | {
 // src/connection/aws-sigv4.ts - (ae-undocumented) Missing documentation for "accessKeyId".
 // src/connection/aws-sigv4.ts - (ae-undocumented) Missing documentation for "secretAccessKey".
 // src/connection/aws-sigv4.ts - (ae-undocumented) Missing documentation for "sessionToken".
-// src/connection/opensearch-connection.ts - (ae-undocumented) Missing documentation for "isServerless".
 // src/connection/opensearch-connection.ts - (ae-undocumented) Missing documentation for "onInit".
 // src/connection/opensearch-connection.ts - (ae-undocumented) Missing documentation for "onDestroy".
 // src/connection/opensearch-connection.ts - (ae-undocumented) Missing documentation for "onAbandon".
@@ -383,7 +375,6 @@ export type SecretText = string | {
 // src/connection/settings.ts - (ae-undocumented) Missing documentation for "caCert".
 // src/connection/settings.ts - (ae-undocumented) Missing documentation for "requestTimeout".
 // src/connection/settings.ts - (ae-undocumented) Missing documentation for "closeTimeout".
-// src/connection/settings.ts - (ae-undocumented) Missing documentation for "isServerless".
 // src/errors.ts - (ae-undocumented) Missing documentation for "code".
 // src/errors.ts - (ae-undocumented) Missing documentation for "code".
 // src/errors.ts - (ae-undocumented) Missing documentation for "name".

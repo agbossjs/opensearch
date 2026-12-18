@@ -15,7 +15,10 @@ export interface ScopeRows {
 
 const METADATA_KEY = /^[A-Za-z0-9_-]{1,64}$/u;
 
-/** One filter entry as a clause: a string, number or boolean is an exact `term`; `null` means the key is absent. */
+/**
+ * One filter entry as a clause: a string, number or boolean is an exact `term`; an explicit `null` is "the key is unset",
+ * a `must_not` `exists` (OpenSearch does not index a `null`, so a chunk with `{ k: null }` and one without `k` both match).
+ */
 function clauseOf(key: string, value: unknown): Record<string, unknown> {
   if (!METADATA_KEY.test(key))
     throw new TypeError(
@@ -34,14 +37,19 @@ function clauseOf(key: string, value: unknown): Record<string, unknown> {
   );
 }
 
-/** The filter's clauses. */
+/**
+ * The filter's clauses. A property whose value is `undefined` gives no clause (it is left out, as in JSON); an explicit
+ * `null` gives `must_not: [{ exists }]`.
+ */
 export function metadataFiltersOf(filter: unknown): readonly Record<string, unknown>[] {
   if (filter === undefined || filter === null) return [];
   if (typeof filter !== "object" || Array.isArray(filter))
     throw new TypeError(
       "OpenSearchHybridRagSource: a filter is an object of metadata keys and values",
     );
-  return Object.entries(filter).map(([key, value]) => clauseOf(key, value));
+  return Object.entries(filter)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => clauseOf(key, value));
 }
 
 /** The scope's pre-filter of one generation, with the metadata filter. */
@@ -90,18 +98,5 @@ export function knnBody(
       knn: { embedding: { vector: Array.from(vector), k: size, filter: { bool: { filter } } } },
     },
     sort: ARM_SORT,
-  };
-}
-
-/** A custom server-side pipeline's query: both arms under one `hybrid` query. */
-export function hybridBody(
-  lexical: Record<string, unknown>,
-  dense: Record<string, unknown>,
-  size: number,
-): Record<string, unknown> {
-  return {
-    size,
-    _source: SOURCE,
-    query: { hybrid: { queries: [lexical.query, dense.query] } },
   };
 }

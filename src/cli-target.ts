@@ -76,7 +76,9 @@ function awsConnection(
   const region = flags.get("--region");
   if (region === undefined) return "--aws-sigv4 needs --region <region>";
   const service = flags.get("--service") ?? "es";
-  if (service !== "es" && service !== "aoss") return "--service is es or aoss";
+  if (service === "aoss")
+    return "--service aoss (Amazon OpenSearch Serverless) is unsupported in 0.1.4: --service is es";
+  if (service !== "es") return "--service is es";
   return { url, auth: { kind: "aws-sigv4", region, service } };
 }
 

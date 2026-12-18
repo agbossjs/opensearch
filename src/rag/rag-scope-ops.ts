@@ -24,7 +24,7 @@ export async function erasedScope(
     const response = await requester.request({
       method: "POST",
       path: pathOf(shape.indexName, "_delete_by_query"),
-      query: { conflicts: "proceed", refresh: !requester.isServerless },
+      query: { conflicts: "proceed", refresh: true },
       body: {
         query: {
           bool: {

@@ -140,4 +140,59 @@ describe.skipIf(!hasCluster)("OpenSearch hybrid RAG (real cluster)", () => {
     expect((await source.run("rubber", "gone", [1, 0, 0])).results).toEqual([]);
     expect((await source.run("rubber", "kept", [1, 0, 0])).results).toHaveLength(1);
   });
+
+  it("deleteScope erases EVERY generation of the scope: active, retained previous, an orphaned staging one and the pointer", async () => {
+    const scopeCount = async (tenantId: string, kind: "chunk" | "pointer"): Promise<number> => {
+      await connection.request({ method: "POST", path: `/${index}/_refresh` });
+      const answer = await connection.request({
+        method: "POST",
+        path: `/${index}/_count`,
+        body: {
+          query: {
+            bool: {
+              filter: [
+                { term: { record_kind: kind } },
+                { term: { corpus_name: "real" } },
+                { term: { tenant_id: tenantId } },
+              ],
+            },
+          },
+        },
+      });
+      return (answer.body as { count: number }).count;
+    };
+    for (const text of ["first rubber", "second rubber", "third rubber"]) {
+      source.documents = [{ source: "g.md", text }];
+      await source.build("every-gen");
+    }
+    source.documents = [{ source: "g.md", text: "other tenant rubber" }];
+    await source.build("every-gen-neighbour");
+    // a crashed build's chunk, staged above the active generation and never swapped in
+    await connection.request({
+      method: "PUT",
+      path: `/${index}/_doc/orphan-staging-every-gen`,
+      query: { refresh: true },
+      body: {
+        record_kind: "chunk",
+        corpus_name: "real",
+        tenant_id: "every-gen",
+        scope_id: "every-gen",
+        scope_generation: 2 ** 40,
+        source_id: "g.md",
+        chunk_index: 0,
+        text: "orphan rubber",
+        embedding: [1, 0, 0],
+      },
+    });
+    // the active generation, the retained previous one and the orphan; one pointer
+    expect(await scopeCount("every-gen", "chunk")).toBe(3);
+    expect(await scopeCount("every-gen", "pointer")).toBe(1);
+
+    expect(await source.erase("every-gen")).toBe(3);
+
+    expect(await scopeCount("every-gen", "chunk")).toBe(0);
+    expect(await scopeCount("every-gen", "pointer")).toBe(0);
+    expect((await source.run("rubber", "every-gen", [1, 0, 0])).results).toEqual([]);
+    expect((await source.run("rubber", "every-gen-neighbour", [1, 0, 0])).results).toHaveLength(1);
+  });
 });

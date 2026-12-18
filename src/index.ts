@@ -1,6 +1,6 @@
 /**
  * `@agboss/opensearch` (agbossjs/opensearch#1): a hybrid-search knowledge base on OpenSearch — BM25 and kNN, fused by the
- * core — with a connection that signs for AWS (managed `es` and Serverless `aoss`) with no SDK.
+ * core — with a connection that signs for AWS (managed `es` domains; Serverless is unsupported) with no SDK.
  */
 export { OPENSEARCH_SETTINGS, OpenSearchConnection } from "./connection/opensearch-connection.js";
 export type {

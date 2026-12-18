@@ -102,7 +102,7 @@ async function published(
   const { shape, rows, generation } = p;
   try {
     await staged(requester, shape, p.lines, signal);
-    await visible(requester, shape, rows, { generation, expected: p.chunks.length }, signal);
+    await visible(requester, shape, signal);
     signal.throwIfAborted();
     await swapped(
       requester,

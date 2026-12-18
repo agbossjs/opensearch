@@ -11,7 +11,7 @@ import { signAwsRequest, type AwsCredentials } from "./aws-sigv4.js";
 /** What the connection class signs with: the region, the service and the credentials of the request in flight. */
 export interface SigV4State {
   readonly region: string;
-  readonly service: "es" | "aoss";
+  readonly service: "es";
   credentials: AwsCredentials | undefined;
   readonly now: () => Date;
 }

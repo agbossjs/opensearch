@@ -6,12 +6,12 @@ import {
   resolvedSettings,
   type OpenSearchConnectionOptions,
 } from "../../src/connection/settings.js";
-import { OpenSearchResponseError } from "../../src/errors.js";
+import { OpenSearchResponseError, OpenSearchSettingsError } from "../../src/errors.js";
 import { RealClock } from "../support/real-clock.js";
 
 /**
  * `OpenSearchConnection` over a local HTTP server standing in for the cluster (agbossjs/opensearch#1): each auth kind's
- * headers, SigV4 for `es` and `aoss` with a credential refresh on 403, the bounded timeout, the caller's signal, and the
+ * headers, SigV4 for `es` (Serverless `aoss` refused) with a credential refresh on 403, the bounded timeout, the caller's signal, and the
  * bounded stop (`onAbandon` ends a hung request at once, #954).
  */
 interface Seen {
@@ -20,6 +20,10 @@ interface Seen {
   readonly url: string;
   readonly body: string;
 }
+
+/** Options as a JavaScript caller writes them, outside the compiler's check (a service the types refuse). */
+const fromJs = (options: object): OpenSearchConnectionOptions =>
+  Object.assign({ url: "" }, options);
 
 let server: Server | undefined;
 const open: OpenSearchConnection[] = [];
@@ -104,7 +108,7 @@ describe("auth", () => {
     ]);
   });
 
-  it("AC4: AWS SigV4 signs es and aoss requests, with x-amz-content-sha256 and the session token", async () => {
+  it("AC4: AWS SigV4 signs es requests, with x-amz-content-sha256 and the session token", async () => {
     const { url, seen } = await listening((_s, res) => {
       json(res, 200, {});
     });
@@ -116,21 +120,21 @@ describe("auth", () => {
     });
     await connect({
       url,
-      auth: { kind: "aws-sigv4", region: "us-east-1", service: "aoss", credentials },
+      auth: { kind: "aws-sigv4", region: "us-east-1", service: "es", credentials },
     }).request({
       method: "GET",
       path: "/idx/_doc/p-1",
     });
-    const [es, aoss] = seen;
+    const [es, es2] = seen;
     expect(es?.headers.authorization).toMatch(
       /^AWS4-HMAC-SHA256 Credential=AK\/20260102\/eu-west-1\/es\/aws4_request, SignedHeaders=.*x-amz-content-sha256.*x-amz-security-token.*, Signature=[0-9a-f]{64}$/u,
     );
     expect(es?.headers["x-amz-security-token"]).toBe("ST");
     expect(es?.headers["x-amz-date"]).toBe("20260102T030405Z");
     expect(es?.headers["x-amz-content-sha256"]).toMatch(/^[0-9a-f]{64}$/u);
-    expect(aoss?.headers.authorization).toContain("/us-east-1/aoss/aws4_request");
+    expect(es2?.headers.authorization).toContain("/us-east-1/es/aws4_request");
     // an empty body's hash, signed too
-    expect(aoss?.headers["x-amz-content-sha256"]).toBe(
+    expect(es2?.headers["x-amz-content-sha256"]).toBe(
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
   });
@@ -180,22 +184,48 @@ describe("auth", () => {
     expect(seen).toHaveLength(2);
   });
 
-  it("Serverless is detected by service or by host", () => {
-    expect(
-      resolvedSettings({
-        url: "https://x",
-        auth: { kind: "aws-sigv4", region: "r", service: "aoss" },
-      }).isServerless,
-    ).toBe(true);
-    expect(resolvedSettings({ url: "https://abc.us-east-1.aoss.amazonaws.com" }).isServerless).toBe(
-      true,
+  it("Serverless is unsupported: service aoss and an aoss host fail closed with a clear error", () => {
+    const aoss = fromJs({
+      url: "https://x",
+      auth: { kind: "aws-sigv4", region: "r", service: "aoss" },
+    });
+    expect(() => resolvedSettings(aoss)).toThrow(OpenSearchSettingsError);
+    expect(() => resolvedSettings(aoss)).toThrow(/Serverless.*unsupported in 0\.1\.4/u);
+    expect(() => resolvedSettings({ url: "https://abc.us-east-1.aoss.amazonaws.com" })).toThrow(
+      /Serverless host/u,
     );
-    expect(
+    expect(() =>
       resolvedSettings({
-        url: "https://abc.es.amazonaws.com",
-        auth: { kind: "aws-sigv4", region: "r" },
-      }).isServerless,
-    ).toBe(false);
+        url: "https://abc.us-east-1.aoss.amazonaws.com",
+        auth: { kind: "aws-sigv4", region: "us-east-1" },
+      }),
+    ).toThrow(OpenSearchSettingsError);
+    const other = fromJs({
+      url: "https://x",
+      auth: { kind: "aws-sigv4", region: "r", service: "execute-api" },
+    });
+    expect(() => resolvedSettings(other)).toThrow(/"es"/u);
+    // a managed domain is fine, with or without the explicit service
+    for (const service of [undefined, "es" as const])
+      expect(
+        resolvedSettings({
+          url: "https://search-abc.eu-west-1.es.amazonaws.com",
+          auth: { kind: "aws-sigv4", region: "eu-west-1", ...(service ? { service } : {}) },
+        }).auth,
+      ).toMatchObject({ kind: "aws-sigv4", service: "es" });
+  });
+
+  it("the class has no static named provide: the core's container would read it as a value provider and refuse it", () => {
+    expect("provide" in OpenSearchConnection).toBe(false);
+  });
+
+  it("OpenSearchConnection.providers refuses aoss before the application starts", () => {
+    expect(() =>
+      OpenSearchConnection.providers({
+        url: "https://abc.us-east-1.aoss.amazonaws.com",
+        auth: { kind: "aws-sigv4", region: "us-east-1" },
+      }),
+    ).toThrow(/unsupported/u);
   });
 });
 

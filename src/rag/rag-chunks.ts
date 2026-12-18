@@ -113,10 +113,7 @@ export async function storedOf(
   }
 }
 
-export const scopeTerms = (
-  rows: ScopeRows,
-  generation: number,
-): readonly Record<string, unknown>[] => [
+const scopeTerms = (rows: ScopeRows, generation: number): readonly Record<string, unknown>[] => [
   { term: { record_kind: "chunk" } },
   { term: { corpus_name: rows.corpus } },
   { term: { tenant_id: rows.tenantId } },

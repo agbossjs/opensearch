@@ -15,8 +15,12 @@ export type OpenSearchAuth =
   | {
       readonly kind: "aws-sigv4";
       readonly region: string;
-      /** `"es"` for managed domains (default); `"aoss"` for Amazon OpenSearch Serverless. */
-      readonly service?: "es" | "aoss";
+      /**
+       * `"es"`: Amazon OpenSearch Service managed domains (the default and the only one). Amazon OpenSearch Serverless
+       * (`"aoss"`) is unsupported in 0.1.4: its collections restrict document ids and the `if_seq_no` compare-and-set the
+       * pointer swap rests on, so `"aoss"` (or an `*.aoss.amazonaws.com` host) fails closed with an `OpenSearchSettingsError`.
+       */
+      readonly service?: "es";
       /**
        * Static credentials, or a provider asked before every request (so rotated IAM credentials are picked up).
        * Default: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` of the environment.
@@ -46,13 +50,12 @@ export interface ResolvedOpenSearchSettings {
     | {
         readonly kind: "aws-sigv4";
         readonly region: string;
-        readonly service: "es" | "aoss";
+        readonly service: "es";
         readonly credentials: AwsCredentials | AwsCredentialsProvider | undefined;
       };
   readonly caCert: string | undefined;
   readonly requestTimeout: number;
   readonly closeTimeout: number;
-  readonly isServerless: boolean;
 }
 
 export const DEFAULT_REQUEST_TIMEOUT = 10_000;
@@ -86,6 +89,19 @@ function checkedTimeout(value: number, name: string, min: number, max: number): 
   return value;
 }
 
+const SERVERLESS_UNSUPPORTED =
+  'Amazon OpenSearch Serverless (aoss) is unsupported in 0.1.4: self-hosted OpenSearch 2.11+ / 3.x and Amazon OpenSearch Service managed domains (service "es") only';
+
+/** The SigV4 service: `es`, the only one; anything else (`aoss` of a JS caller) fails closed. */
+function checkedService(service: unknown): "es" {
+  if (service === undefined || service === "es") return "es";
+  throw new OpenSearchSettingsError(
+    service === "aoss"
+      ? `auth.service is "aoss": ${SERVERLESS_UNSUPPORTED}`
+      : 'auth.service is "es" (the only supported service)',
+  );
+}
+
 type ResolvedAuth = ResolvedOpenSearchSettings["auth"];
 
 /** Each auth kind's resolver: its secrets read and its fields checked. */
@@ -105,7 +121,7 @@ const AUTH: {
   "aws-sigv4": (auth) => ({
     kind: "aws-sigv4",
     region: nonEmpty(auth.region, "auth.region"),
-    service: auth.service ?? "es",
+    service: checkedService(auth.service),
     credentials: auth.credentials,
   }),
 };
@@ -122,6 +138,10 @@ function resolvedAuth(auth: OpenSearchAuth): ResolvedAuth {
 /** The settings of the options: every secret read, every bound checked; an error names the setting, never a value. */
 export function resolvedSettings(options: OpenSearchConnectionOptions): ResolvedOpenSearchSettings {
   const { url, host } = checkedUrl(reveal(options.url));
+  if (host.endsWith(".aoss.amazonaws.com"))
+    throw new OpenSearchSettingsError(
+      `the url is an Amazon OpenSearch Serverless host: ${SERVERLESS_UNSUPPORTED}`,
+    );
   const auth = resolvedAuth(options.auth ?? { kind: "none" });
   return {
     url,
@@ -139,8 +159,5 @@ export function resolvedSettings(options: OpenSearchConnectionOptions): Resolved
       1,
       MAX_REQUEST_TIMEOUT,
     ),
-    isServerless:
-      (auth.kind === "aws-sigv4" && auth.service === "aoss") ||
-      host.endsWith(".aoss.amazonaws.com"),
   };
 }

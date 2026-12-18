@@ -1,4 +1,3 @@
-import { RealClock } from "./real-clock.js";
 import type {
   OpenSearchRequest,
   OpenSearchRequester,
@@ -138,8 +137,6 @@ export interface FakeRequestLog {
 }
 
 export class FakeCluster implements OpenSearchRequester {
-  isServerless = false;
-  readonly clock = new RealClock();
   readonly indices = new Map<string, FakeIndex>();
   readonly log: FakeRequestLog[] = [];
   /** Called before every request is answered; a test awaits in it to hold a request. */

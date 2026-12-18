@@ -7,7 +7,7 @@ import {
   signAwsRequest,
 } from "../../src/connection/aws-sigv4.js";
 
-/** The signer of agbossjs/opensearch#1 (AC4): against AWS's published vector, and for the headers `es` and `aoss` need. */
+/** The signer of agbossjs/opensearch#1 (AC4): against AWS's published vector, and for the headers `es` needs. */
 const credentials = {
   accessKeyId: "AKIDEXAMPLE",
   secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
@@ -50,14 +50,14 @@ describe("signAwsRequest", () => {
     );
   });
 
-  it("signs x-amz-content-sha256 (aoss needs it) and the session token when there is one", () => {
+  it("signs x-amz-content-sha256 and the session token when there is one", () => {
     const signed = signAwsRequest({
       method: "POST",
-      url: new URL("https://abc.us-east-1.aoss.amazonaws.com/idx/_search?size=1"),
+      url: new URL("https://search-abc.us-east-1.es.amazonaws.com/idx/_search?size=1"),
       headers: { "content-type": "application/json" },
       body: '{"a":1}',
       region: "us-east-1",
-      service: "aoss",
+      service: "es",
       credentials: { ...credentials, sessionToken: "TOKEN" },
       now,
     });
@@ -68,7 +68,7 @@ describe("signAwsRequest", () => {
     expect(signed.authorization).toContain(
       "SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token",
     );
-    expect(signed.authorization).toContain("/us-east-1/aoss/aws4_request");
+    expect(signed.authorization).toContain("/us-east-1/es/aws4_request");
   });
 
   it("a different body, region, service or time gives a different signature", () => {
@@ -88,7 +88,7 @@ describe("signAwsRequest", () => {
     expect(sig({})).toBe(one);
     expect(sig({ body: "b" })).not.toBe(one);
     expect(sig({ region: "eu-west-2" })).not.toBe(one);
-    expect(sig({ service: "aoss" })).not.toBe(one);
+    expect(sig({ service: "other" })).not.toBe(one);
     expect(sig({ now: new Date(now.getTime() + 1000) })).not.toBe(one);
   });
 });

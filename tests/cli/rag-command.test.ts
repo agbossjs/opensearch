@@ -81,7 +81,7 @@ describe("migrate", () => {
         "--region",
         "eu-west-1",
         "--service",
-        "aoss",
+        "es",
       ],
       base,
     );
@@ -89,8 +89,29 @@ describe("migrate", () => {
     expect(aws.seen[0]?.connection.auth).toEqual({
       kind: "aws-sigv4",
       region: "eu-west-1",
-      service: "aoss",
+      service: "es",
     });
+  });
+
+  it("--service aoss (Serverless) exits 2 naming that it is unsupported, and runs nothing", async () => {
+    const r = run(
+      [
+        "migrate",
+        "--index",
+        "i",
+        "--dimensions",
+        "3",
+        "--aws-sigv4",
+        "--region",
+        "eu-west-1",
+        "--service",
+        "aoss",
+      ],
+      { OPENSEARCH_URL: "http://h" },
+    );
+    expect(await r.done).toBe(ExitCode.Usage);
+    expect(r.err.join("\n")).toMatch(/aoss.*unsupported in 0\.1\.4/u);
+    expect(r.seen).toHaveLength(0);
   });
 
   it("M2: a mismatch exits 1 naming both dimensions and printing no credential", async () => {

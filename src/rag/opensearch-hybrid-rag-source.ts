@@ -48,11 +48,6 @@ export interface OpenSearchHybridRagOptions {
   readonly analyzer?: string;
   /** `SchemaSetup.Check` (default) or `SchemaSetup.MigrateOnStart`. */
   readonly indexSetup?: SchemaSetup;
-  /**
-   * A server-side `_search/pipeline/<id>` of the cluster, run by a native `hybrid` query in place of the core's fusion.
-   * The core calls it only for a source that declares `nativeFusion` in its `static capabilities` (a subclass).
-   */
-  readonly searchPipeline?: string;
   /** Where `index()` reads a scope's Markdown: one folder, or a scope's own by its whole key. */
   readonly directory?: RagDirectory;
   /** Upper bound of a chunk, in characters (default 800). */
@@ -77,18 +72,23 @@ export type OpenSearchRagConnection = OpenSearchRequester;
 
 /**
  * A knowledge base on OpenSearch (agbossjs/opensearch#1, agbossjs/agboss#701, #1551): BM25 and HNSW kNN over one chunk
- * index, both arms in one `_msearch` round trip and fused by the core's `fuseRetrievals` (RRF or weighted) — on OpenSearch
- * 2.11 to 3.x and on Serverless, with no cluster-admin permission. Every query is keyed on the exact `keyword` fields
+ * index, both arms in one `_msearch` round trip and fused by the core's `fuseRetrievals` (RRF or weighted) — on self-hosted OpenSearch
+ * 2.11 to 3.x and Amazon OpenSearch Service managed domains (`es`; Serverless is unsupported in 0.1.4), with no
+ * cluster-admin permission and no server-side search pipeline (the fusion is the `@Rag`'s own). Every query is keyed on the exact `keyword` fields
  * (corpus, tenant, scope id, generation) and pre-filters inside the kNN clause; a passage's id is `${source}#${chunkIndex}`.
  * `index()` embeds only the chunks whose text changed and publishes a scope by one compare-and-set of its pointer
  * document, so a reader sees the scope before or after a build, never half of it. `deleteScope` erases one scope or the
- * whole tenant, vectors included.
+ * whole tenant, vectors included: every generation of it (the active one, the retained previous one, any orphaned
+ * staging one) and its pointer document, in one call.
+ *
+ * The metadata `filter` is an object of exact matches: a property left `undefined` adds no clause, an explicit `null`
+ * matches the chunks whose key is unset (`null` or absent: OpenSearch does not index a `null`).
  *
  * `@Rag({ name: "docs", scope: RagScope.Tenant, topK: 5, retrieval: { mode: "hybrid", dense: { embeddingModel, dimensions: 1536 } }, deps: [OpenSearchConnection] })`
  * on `class Docs extends OpenSearchHybridRagSource { constructor(c: OpenSearchConnection) { super(c, { dimensions: 1536, directory }) } }`.
  */
 export class OpenSearchHybridRagSource<
-  TFilter = Readonly<Record<string, string | number | boolean | null>>,
+  TFilter = Readonly<Record<string, string | number | boolean | null | undefined>>,
 > extends RagSource<TFilter> {
   /** What its index keeps (agbossjs/agboss#1470): the default index's passages and vectors, deleted by an erasure. */
   static readonly dataMap = OPENSEARCH_RAG_DATA_MAP;
@@ -124,7 +124,6 @@ export class OpenSearchHybridRagSource<
       requester: this.connection,
       shape: this.shape,
       rows: rowsOf(this.corpus, key),
-      searchPipeline: this.options.searchPipeline,
     };
   }
 

@@ -2,8 +2,8 @@ import { createHash, createHmac } from "node:crypto";
 
 /**
  * AWS Signature Version 4 with no SDK (agbossjs/opensearch#1): the `Authorization` header of one request to
- * OpenSearch Service (`es`) or Amazon OpenSearch Serverless (`aoss`). `x-amz-content-sha256` is always signed — `aoss`
- * refuses a request without it — and `x-amz-security-token` whenever the credentials carry a session token.
+ * OpenSearch Service (`es`; Serverless `aoss` is unsupported by the connection in 0.1.4). `x-amz-content-sha256` is always
+ * signed and `x-amz-security-token` whenever the credentials carry a session token.
  */
 
 /** The credentials one request is signed with. */
@@ -28,10 +28,10 @@ export interface SignRequest {
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string | Uint8Array | undefined;
   readonly region: string;
-  /** `es` or `aoss`. */
+  /** The signing name of the service: `es`. */
   readonly service: string;
   readonly credentials: AwsCredentials;
-  /** Whether `x-amz-content-sha256` is sent and signed (default true; `aoss` needs it). */
+  /** Whether `x-amz-content-sha256` is sent and signed (default true). */
   readonly signPayloadHash?: boolean;
   readonly now: Date;
 }

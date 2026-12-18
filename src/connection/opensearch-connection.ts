@@ -66,7 +66,7 @@ function clientOf(settings: ResolvedOpenSearchSettings, sigv4: SigV4State | unde
 
 /**
  * One process's connection to OpenSearch (agbossjs/agboss#701): the official client over a pool of sockets — Basic,
- * API-key or Bearer auth, a custom CA, or AWS SigV4 for a managed domain (`es`) or Serverless (`aoss`) with no AWS SDK.
+ * API-key or Bearer auth, a custom CA, or AWS SigV4 for a managed domain (`es`) with no AWS SDK (Serverless is unsupported).
  * Every request is bounded by `requestTimeout` and by the caller's `AbortSignal`. `onDestroy` closes the client within
  * `closeTimeout`, then ends what is still in flight and destroys the sockets; `onAbandon` (a stop that gave this owner
  * up) does that at once, synchronously (agbossjs/agboss#954).
@@ -78,13 +78,12 @@ function clientOf(settings: ResolvedOpenSearchSettings, sigv4: SigV4State | unde
 @Injectable({ deps: [OPENSEARCH_SETTINGS, Clock], effect: "writes-db" })
 export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDestroy, OnAbandon {
   /** The providers of a connection made of `options`: put them in a module's `providers`. */
-  static provide(options: OpenSearchConnectionOptions): readonly Provider[] {
+  static providers(options: OpenSearchConnectionOptions): readonly Provider[] {
     return [provide(OPENSEARCH_SETTINGS, resolvedSettings(options)), OpenSearchConnection];
   }
 
   /** The official client: for what this package does not wrap. */
   readonly client: Client;
-  readonly isServerless: boolean;
   /** The application's clock (none for a script): `onDestroy`'s bound, and the date a SigV4 request is signed with. */
   readonly clock: Clock | undefined;
   readonly #settings: ResolvedOpenSearchSettings;
@@ -95,7 +94,6 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
   constructor(settings: ResolvedOpenSearchSettings, clock?: Clock) {
     this.#settings = settings;
     this.clock = clock;
-    this.isServerless = settings.isServerless;
     const { auth } = settings;
     this.#sigv4 =
       auth.kind === "aws-sigv4"
