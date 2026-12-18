@@ -34,7 +34,12 @@ export {
   type MigrateOpenSearchRagReport,
 } from "./rag/migrate-rag.js";
 export { OPENSEARCH_RAG_DATA_MAP } from "./rag/rag-data-map.js";
-export type { OpenSearchKnnEngine, OpenSearchSimilarity, RagIndexShape } from "./rag/rag-schema.js";
+export type {
+  MigrationResult,
+  OpenSearchKnnEngine,
+  OpenSearchSimilarity,
+  RagIndexShape,
+} from "./rag/rag-schema.js";
 export type {
   RagDirectory,
   RagDirectoryKey,

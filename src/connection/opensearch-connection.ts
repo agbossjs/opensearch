@@ -27,13 +27,6 @@ export const OPENSEARCH_SETTINGS = new InjectionToken<ResolvedOpenSearchSettings
   "OPENSEARCH_SETTINGS",
 );
 
-/** Sockets of the pool, destroyed at once (`onAbandon`, and `onDestroy` after its bound). */
-interface Pooled {
-  readonly connectionPool: {
-    readonly connections: readonly { readonly agent?: { destroy(): void } }[];
-  };
-}
-
 /** Every status of 4xx and 5xx: the client returns them, `request` judges them (`accept`). */
 const ALL_ERRORS = Array.from({ length: 200 }, (_unused, at) => 400 + at);
 
@@ -207,8 +200,7 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
   /** What is still in flight ends now (no retry on a destroyed socket), then every socket is destroyed. */
   #destroySockets(): void {
     for (const call of [...this.#inFlight]) call.abort();
-    const pool = (this.client as unknown as Pooled).connectionPool;
-    for (const connection of pool.connections) connection.agent?.destroy();
+    for (const connection of this.client.connectionPool.connections) connection.agent.destroy();
   }
 }
 

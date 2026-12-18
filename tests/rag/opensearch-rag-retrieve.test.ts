@@ -1,4 +1,4 @@
-import { fuseRetrievals, type ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
+import { fuseRetrievals, RagScope, type ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
@@ -34,6 +34,9 @@ class Probe extends OpenSearchHybridRagSource {
   }
   arms(query: string, options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]>) {
     return this.retrieveArms(query, { topK: 5, signal, ...options });
+  }
+  erase(o: { tenantId: string; scopeId?: string }) {
+    return this.deleteScope({ ...o, scope: RagScope.Tenant });
   }
   build(
     key: { tenantId?: string; scopeId?: string },
@@ -291,11 +294,7 @@ describe("erasure and fingerprint", () => {
     s.documents = { "": [{ source: "shared.md", text: "vault" }] };
     await s.build({});
   });
-  const del = (o: { tenantId: string; scopeId?: string }) =>
-    (s as unknown as { deleteScope(o: unknown): Promise<number> }).deleteScope({
-      ...o,
-      scope: "tenant",
-    });
+  const del = (o: { tenantId: string; scopeId?: string }) => s.erase(o);
   const read = async (tenantId: string, scopeId: string) =>
     (await s.run("vault", { tenantId, scopeId })).results.length;
 

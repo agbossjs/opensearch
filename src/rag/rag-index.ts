@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import type { EmbeddedBatch } from "@agboss/core/rag";
-import { hostNow } from "../connection/host-time.js";
 import type { OpenSearchRequester } from "../connection/requester.js";
 import {
   chunksOf,
@@ -35,8 +34,8 @@ import {
  * 4. generations older than the previous one are deleted (the previous stays one build, for a reader that read the
  *    pointer just before the swap).
  *
- * A generation is `now() * 4096 + random(4096)`, unique per build: two builds never stage into one generation, so the one
- * that loses the swap removes only its own chunks. It is always above the active one.
+ * A generation is the active one plus 1 plus a random number below 2^30, unique per build: two builds never stage into one
+ * generation, so the one that loses the swap removes only its own chunks.
  */
 
 /** What a build is asked for. */
@@ -146,10 +145,7 @@ export async function builtScope(
   const vectors = await vectorsOf(texts, shape.dimensions, build.embed);
   signal.throwIfAborted();
   const active = pointer?.generation ?? 0;
-  const generation = nextGenerationOf(
-    active,
-    (requester.clock ?? { now: hostNow }).now().getTime(),
-  );
+  const generation = nextGenerationOf(active);
   const lines = chunkLines(shape, rows, generation, withVectorsOf(chunks, toEmbed, vectors, rowOf));
   await published(requester, { shape, rows, pointer, generation, chunks, lines }, signal);
   // the previous generation stays one build: a reader that read the pointer just before the swap still finds it whole

@@ -7,6 +7,7 @@ import {
 } from "../../src/errors.js";
 import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
 import type { RagDocument } from "../../src/rag/rag-documents.js";
+import { nextGenerationOf } from "../../src/rag/rag-stage.js";
 import { OpenSearchHybridRagSource } from "../../src/rag/opensearch-hybrid-rag-source.js";
 import { FakeCluster } from "../support/fake-cluster.js";
 
@@ -184,6 +185,14 @@ describe("reader atomicity (AC4)", () => {
     expect((await s.run("vault", [1, 0, 0])).results.map((r) => r.text)).toEqual(["vault old"]);
     const chunks = cluster.docsOf("agboss_rag_chunks").filter((d) => d.record_kind === "chunk");
     expect(chunks.map((c) => c.text)).toEqual(["vault old"]);
+  });
+});
+
+describe("generations", () => {
+  it("a new generation is above the active one and differs between builds that start from the same one", () => {
+    const picks = new Set(Array.from({ length: 200 }, () => nextGenerationOf(7)));
+    expect([...picks].every((g) => g > 7)).toBe(true);
+    expect(picks.size).toBe(200);
   });
 });
 

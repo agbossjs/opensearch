@@ -13,9 +13,15 @@ import { chunkIdOf, pointerIdOf, type RagIndexShape } from "./rag-schema.js";
  * pointer's compare-and-set, and the superseded generations deleted.
  */
 
-/** A new generation: above `active`, unique to this build. */
-export function nextGenerationOf(active: number, now: number): number {
-  return Math.max(active + 1, Math.floor(now) * 4096 + randomInt(4096));
+/** The most a generation jumps above the active one: 2^30, so a scope takes millions of builds before 2^53. */
+const GENERATION_JUMP = 2 ** 30;
+
+/**
+ * A new generation: above `active`, unique to this build (two concurrent builds pick one number with a chance of 2^-30).
+ * No clock: a skewed or stalled one could never make two builds share it.
+ */
+export function nextGenerationOf(active: number): number {
+  return active + 1 + randomInt(GENERATION_JUMP);
 }
 
 const BULK_BATCH = 200;

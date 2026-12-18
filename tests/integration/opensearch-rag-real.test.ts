@@ -1,4 +1,4 @@
-import type { ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
+import { RagScope, type ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
 import { usd } from "@agboss/core/units";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { OpenSearchConnection } from "../../src/connection/opensearch-connection.js";
@@ -53,7 +53,7 @@ class Probe extends OpenSearchHybridRagSource {
     });
   }
   erase(tenantId: string) {
-    return this.deleteScope({ tenantId, scope: "tenant" as never });
+    return this.deleteScope({ tenantId, scope: RagScope.Tenant });
   }
   protected override documentsOf(): Promise<readonly RagDocument[]> {
     return Promise.resolve(this.documents);
