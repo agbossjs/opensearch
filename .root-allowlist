@@ -1,0 +1,34 @@
+# Every tracked top-level entry (scripts/check-root.mjs, agbossjs/agboss#180, #1213). Add one only
+# if it belongs at the root; scripts, logs and notes go elsewhere.
+api
+bin
+changes
+CHANGELOG.md
+CLAUDE.md
+eslint.config.js
+eslint.tests.js
+.github
+.gitignore
+knip.jsonc
+LICENSE
+migrations
+NOTICE
+.npmrc
+.nvmrc
+package-lock.json
+package.json
+.prettierignore
+.prettierrc
+README.md
+.root-allowlist
+scripts
+src
+stryker.config.mjs
+tests
+tsconfig.base.json
+tsconfig.build.json
+tsconfig.json
+vitest.config.ts
+vitest.faults.config.ts
+vitest.mutation.config.ts
+wiki

@@ -1,0 +1,297 @@
+import { fuseRetrievals, type ResolvedRagRetrievalPolicy } from "@agboss/core/rag";
+import { usd } from "@agboss/core/units";
+import { beforeEach, describe, expect, it } from "vitest";
+import { migrateOnRequester } from "../../src/rag/migrate-rag.js";
+import type { RagDocument } from "../../src/rag/rag-documents.js";
+import { OpenSearchHybridRagSource } from "../../src/rag/opensearch-hybrid-rag-source.js";
+import { FakeCluster } from "../support/fake-cluster.js";
+
+/**
+ * Retrieval of `OpenSearchHybridRagSource` (agbossjs/opensearch#1) on the in-memory cluster: both arms in ONE
+ * `_msearch`, the core's fusion of them, a scope's keys compared as given, the metadata filter, the pipeline pass-through.
+ */
+const signal = new AbortController().signal;
+const lexical = { language: "simple" };
+const dense = { embeddingModel: "m", dimensions: 3, similarity: "cosine" as const };
+const policyOf = (
+  fusion: ResolvedRagRetrievalPolicy extends infer P ? (P extends { fusion: infer F } ? F : never) : never,
+): ResolvedRagRetrievalPolicy => ({ mode: "hybrid", lexical, dense, fusion, candidatesPerArm: 10 });
+const RRF = policyOf({ strategy: "rrf", k: 60, weights: { lexical: 1, dense: 1 } });
+
+class Probe extends OpenSearchHybridRagSource {
+  documents: Record<string, readonly RagDocument[]> = {};
+  run(query: string, options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]> & { retrieval?: ResolvedRagRetrievalPolicy }) {
+    return this.retrieve(query, { topK: 5, signal, ...options });
+  }
+  arms(query: string, options: Partial<Parameters<OpenSearchHybridRagSource["retrieve"]>[1]>) {
+    return this.retrieveArms(query, { topK: 5, signal, ...options });
+  }
+  build(key: { tenantId?: string; scopeId?: string }, vectorOf: (t: string) => number[] = () => [0, 0, 1]) {
+    return this.index({
+      ...key,
+      signal,
+      embedDocuments: (texts) =>
+        Promise.resolve({
+          vectors: texts.map((t) => Float32Array.from(vectorOf(t))),
+          tokens: 0,
+          costUsd: usd(0),
+          usage: [],
+        }),
+    });
+  }
+  protected override documentsOf(key: { tenantId?: string }): Promise<readonly RagDocument[]> {
+    return Promise.resolve(this.documents[key.tenantId ?? ""] ?? []);
+  }
+}
+
+let cluster: FakeCluster;
+let s: Probe;
+beforeEach(async () => {
+  cluster = new FakeCluster();
+  await migrateOnRequester(cluster, { dimensions: 3 });
+  s = new Probe(cluster, { dimensions: 3, searchPipeline: undefined });
+});
+
+const vec = (text: string): number[] => (text.includes("semantic") ? [1, 0, 0] : [0, 0, 1]);
+
+describe("hybrid retrieval", () => {
+  beforeEach(async () => {
+    s.documents = {
+      acme: [
+        { source: "code.md", text: "error E-4711 means the vault is locked" },
+        { source: "tyres.md", text: "semantic neighbour about rubber rings" },
+      ],
+    };
+    await s.build({ tenantId: "acme", scopeId: "acme" }, vec);
+  });
+
+  it("AC1: finds a passage by an exact keyword AND one with no lexical overlap by its vector, in one _msearch", async () => {
+    const before = cluster.count("/_msearch");
+    const found = await s.run("E-4711", {
+      tenantId: "acme",
+      scopeId: "acme",
+      retrieval: RRF,
+      queryVector: Float32Array.from([1, 0, 0]),
+    });
+    expect(found.results.map((r) => r.source).sort()).toEqual(["code.md", "tyres.md"]);
+    expect(cluster.count("/_msearch") - before).toBe(1);
+  });
+
+  it("fuses exactly what fuseRetrievals makes of the two arms it reports (RRF and weighted)", async () => {
+    const options = {
+      tenantId: "acme",
+      scopeId: "acme",
+      queryVector: Float32Array.from([1, 0, 0]),
+    };
+    for (const policy of [
+      RRF,
+      policyOf({ strategy: "weighted", normalization: "min-max", weights: { lexical: 1, dense: 2 } }),
+      policyOf({ strategy: "weighted", normalization: "rank", weights: { lexical: 2, dense: 1 } }),
+    ]) {
+      const arms = await s.arms("E-4711 vault", { ...options, retrieval: policy });
+      const fused = fuseRetrievals(
+        { lexical: arms.lexical.results, dense: arms.dense.results },
+        (policy as Extract<ResolvedRagRetrievalPolicy, { mode: "hybrid" }>).fusion,
+        5,
+      );
+      const got = await s.run("E-4711 vault", { ...options, retrieval: policy });
+      expect(got.results).toEqual(fused);
+    }
+  });
+
+  it("a query with no alphanumeric word has an empty lexical arm and still answers by vector", async () => {
+    const got = await s.run("???", {
+      tenantId: "acme",
+      scopeId: "acme",
+      retrieval: RRF,
+      queryVector: Float32Array.from([1, 0, 0]),
+    });
+    expect(got.results.length).toBeGreaterThan(0);
+    const lexicalOnly = await s.run("???", {
+      tenantId: "acme",
+      scopeId: "acme",
+      retrieval: { mode: "lexical", lexical },
+    });
+    expect(lexicalOnly.results).toEqual([]);
+  });
+
+  it("every result has id ${source}#${chunkIndex}, its source and a free cost", async () => {
+    const got = await s.run("vault", { tenantId: "acme", scopeId: "acme" });
+    expect(got.results[0]).toMatchObject({ id: "code.md#0", source: "code.md" });
+    expect(got.costUsd).toEqual(usd(0));
+  });
+
+  it("with a searchPipeline sends ONE hybrid query naming the pipeline instead of the two arms", async () => {
+    const piped = new Probe(cluster, { dimensions: 3, searchPipeline: "my pipe/1" });
+    const before = cluster.log.length;
+    await piped
+      .run("vault", {
+        tenantId: "acme",
+        scopeId: "acme",
+        retrieval: RRF,
+        queryVector: Float32Array.from([1, 0, 0]),
+      })
+      .catch(() => undefined);
+    const sent = cluster.log.slice(before).find((l) => l.path.endsWith("/_search") && l.query?.["search_pipeline"] !== undefined);
+    expect(sent?.query).toEqual({ search_pipeline: "my pipe/1" });
+    expect(JSON.stringify(sent?.body)).toContain('"hybrid"');
+    expect(cluster.log.slice(before).some((l) => l.path.endsWith("/_msearch"))).toBe(false);
+  });
+});
+
+describe("scope isolation", () => {
+  it("compares tenant and scope id as given: ACME is not acme, and an unindexed scope answers nothing", async () => {
+    s.documents = { acme: [{ source: "a.md", text: "secret vault" }] };
+    await s.build({ tenantId: "acme", scopeId: "x" });
+    const mixed = await s.run("vault", { tenantId: "ACME", scopeId: "x" });
+    expect(mixed.results).toEqual([]);
+    expect((await s.run("vault", { tenantId: "acme", scopeId: "X" })).results).toEqual([]);
+    expect((await s.run("vault", { tenantId: "acme", scopeId: "x" })).results).toHaveLength(1);
+  });
+
+  it("another tenant holding 200 identical cosine-1.0 vectors never starves this tenant's kNN arm", async () => {
+    s.documents = {
+      noisy: Array.from({ length: 200 }, (_u, i) => ({ source: `n${String(i)}.md`, text: `noise ${String(i)}` })),
+      quiet: [{ source: "mine.md", text: "my only passage" }],
+    };
+    await s.build({ tenantId: "noisy", scopeId: "noisy" }, () => [1, 0, 0]);
+    await s.build({ tenantId: "quiet", scopeId: "quiet" }, () => [1, 0, 0]);
+    const got = await s.run("zzz", {
+      tenantId: "quiet",
+      scopeId: "quiet",
+      topK: 3,
+      retrieval: { mode: "dense", dense },
+      queryVector: Float32Array.from([1, 0, 0]),
+    });
+    expect(got.results.map((r) => r.source)).toEqual(["mine.md"]);
+  });
+
+  it("the kNN clause carries the scope pre-filter inside it", async () => {
+    s.documents = { t: [{ source: "a.md", text: "x" }] };
+    await s.build({ tenantId: "t", scopeId: "t" });
+    cluster.log.length = 0;
+    await s.run("x", {
+      tenantId: "t",
+      scopeId: "t",
+      retrieval: { mode: "dense", dense },
+      queryVector: Float32Array.from([0, 0, 1]),
+    });
+    const body = JSON.stringify(cluster.log.find((l) => l.path.endsWith("/_search"))?.body);
+    expect(body).toContain('"knn":{"embedding":{"vector":[0,0,1],"k":5,"filter":{"bool":{"filter":');
+    expect(body).toContain('{"term":{"tenant_id":"t"}}');
+    expect(body).toContain('{"term":{"scope_id":"t"}}');
+  });
+
+  it("rejects half a scope key and an empty one, and maps Shared to the empty tenant", async () => {
+    await expect(s.run("x", { tenantId: "t" })).rejects.toThrow(TypeError);
+    await expect(s.run("x", { tenantId: "", scopeId: "" })).rejects.toThrow(TypeError);
+    s.documents = { "": [{ source: "pub.md", text: "public vault" }] };
+    await s.build({});
+    expect((await s.run("vault", {})).results.map((r) => r.source)).toEqual(["pub.md"]);
+  });
+});
+
+describe("metadata filter", () => {
+  const docs = [
+    { source: "a.md", text: "vault one", metadata: { team: "a/b:c", n: 1, ok: true, gone: null } },
+    { source: "b.md", text: "vault two", metadata: { team: "other", n: 2, ok: false, gone: "x" } },
+  ];
+  beforeEach(async () => {
+    s.documents = { t: docs };
+    await s.build({ tenantId: "t", scopeId: "t" });
+  });
+  const find = async (filter: unknown) =>
+    (await s.run("vault", { tenantId: "t", scopeId: "t", filter: filter as never })).results.map((r) => r.source);
+
+  it("matches a special-character string byte for byte, an integer, a boolean and null (absent)", async () => {
+    expect(await find({ team: "a/b:c" })).toEqual(["a.md"]);
+    expect(await find({ team: "a" })).toEqual([]);
+    expect(await find({ n: 2 })).toEqual(["b.md"]);
+    expect(await find({ ok: true })).toEqual(["a.md"]);
+    expect(await find({ gone: null })).toEqual(["a.md"]);
+  });
+
+  it("refuses a key or a value it cannot match exactly", async () => {
+    await expect(find({ "a.b": 1 })).rejects.toThrow(TypeError);
+    await expect(find({ k: { nested: 1 } })).rejects.toThrow(TypeError);
+    await expect(find({ k: Number.NaN })).rejects.toThrow(TypeError);
+    await expect(find("x")).rejects.toThrow(TypeError);
+  });
+});
+
+describe("policy checks", () => {
+  it("refuses a vector of another length, another similarity and another lexical language", async () => {
+    s.documents = { t: [{ source: "a.md", text: "x" }] };
+    await s.build({ tenantId: "t", scopeId: "t" });
+    const at = { tenantId: "t", scopeId: "t" };
+    await expect(
+      s.run("x", { ...at, retrieval: { mode: "dense", dense }, queryVector: Float32Array.from([1]) }),
+    ).rejects.toThrow(/dimensions/u);
+    await expect(
+      s.run("x", {
+        ...at,
+        retrieval: { mode: "dense", dense: { ...dense, similarity: "l2" } },
+        queryVector: Float32Array.from([1, 0, 0]),
+      }),
+    ).rejects.toThrow(/cosine/u);
+    await expect(
+      s.run("x", { ...at, retrieval: { mode: "lexical", lexical: { language: "english" } } }),
+    ).rejects.toThrow(/english/u);
+  });
+
+  it("checks the signal before any request", async () => {
+    const stop = new AbortController();
+    stop.abort(new Error("stop"));
+    cluster.log.length = 0;
+    await expect(s.run("x", { tenantId: "t", scopeId: "t", signal: stop.signal })).rejects.toThrow("stop");
+    expect(cluster.log).toHaveLength(0);
+  });
+});
+
+describe("erasure and fingerprint", () => {
+  beforeEach(async () => {
+    s.documents = { a: [{ source: "x.md", text: "vault" }], b: [{ source: "y.md", text: "vault" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    await s.build({ tenantId: "a", scopeId: "s2" });
+    await s.build({ tenantId: "b", scopeId: "s1" });
+    s.documents = { "": [{ source: "shared.md", text: "vault" }] };
+    await s.build({});
+  });
+  const del = (o: { tenantId: string; scopeId?: string }) =>
+    (s as unknown as { deleteScope(o: unknown): Promise<number> }).deleteScope({ ...o, scope: "tenant" });
+  const read = async (tenantId: string, scopeId: string) =>
+    (await s.run("vault", { tenantId, scopeId })).results.length;
+
+  it("erases one scope only: its chunks and pointer, never a sibling scope, another tenant or the shared corpus", async () => {
+    expect(await del({ tenantId: "a", scopeId: "s1" })).toBe(1);
+    expect(await read("a", "s1")).toBe(0);
+    expect(await read("a", "s2")).toBe(1);
+    expect(await read("b", "s1")).toBe(1);
+    expect((await s.run("vault", {})).results).toHaveLength(1);
+  });
+
+  it("erases a whole tenant without a scope id, and no tenant ever erases the shared corpus", async () => {
+    expect(await del({ tenantId: "a" })).toBe(2);
+    expect(await read("a", "s2")).toBe(0);
+    expect(await read("b", "s1")).toBe(1);
+    await expect(del({ tenantId: "" })).rejects.toThrow(TypeError);
+    expect((await s.run("vault", {})).results).toHaveLength(1);
+  });
+
+  it("deletes the pointer before the chunks, so a reader finds an empty scope at once", async () => {
+    cluster.log.length = 0;
+    await del({ tenantId: "a", scopeId: "s1" });
+    const kinds = cluster.log
+      .filter((l) => l.path.endsWith("_delete_by_query"))
+      .map((l) => JSON.stringify(l.body).match(/"record_kind":"(\w+)"/u)?.[1]);
+    expect(kinds).toEqual(["pointer", "chunk"]);
+  });
+
+  it("a fingerprint changes when a passage can and not otherwise", async () => {
+    const one = await s.fingerprint();
+    expect(await s.fingerprint()).toBe(one);
+    s.documents = { a: [{ source: "x.md", text: "vault changed" }] };
+    await s.build({ tenantId: "a", scopeId: "s1" });
+    expect(await s.fingerprint()).not.toBe(one);
+  });
+});
