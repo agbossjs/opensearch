@@ -1,7 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
-import { OpenSearchConnection } from "../../src/connection/opensearch-connection.js";
+import { getEventListeners } from "node:events";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  OPENSEARCH_SETTINGS,
+  OpenSearchConnection,
+} from "../../src/connection/opensearch-connection.js";
 import {
   resolvedSettings,
   type OpenSearchConnectionOptions,
@@ -330,5 +334,307 @@ describe("bounds", () => {
     });
     await connect({ url }).onInit();
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(["GET /"]);
+  });
+});
+
+const get = { method: "GET", path: "/" } as const;
+
+/** An error's message without the class prefix (`OpenSearch: `) the error type puts first. */
+const reason = (error: unknown): string => (error as Error).message.replace(/^OpenSearch: /u, "");
+
+/** The `abort` of each call the connection's client transport makes, spied. */
+function spyAborts(connection: OpenSearchConnection): MockInstance[] {
+  const aborts: MockInstance[] = [];
+  const real = connection.client.transport.request.bind(connection.client.transport) as (
+    ...args: unknown[]
+  ) => { abort(): void };
+  vi.spyOn(connection.client.transport, "request").mockImplementation((...args: unknown[]) => {
+    const call = real(...args);
+    aborts.push(vi.spyOn(call, "abort"));
+    return call;
+  });
+  return aborts;
+}
+
+/** A call that fails with `failure` (any value, as a client's callback may). */
+function failingWith(connection: OpenSearchConnection, failure: unknown): void {
+  vi.spyOn(connection.client.transport, "request").mockImplementation(() => ({
+    then: (_resolve: unknown, reject: (reason: unknown) => void) => {
+      reject(failure);
+    },
+    abort: () => undefined,
+  }));
+}
+
+describe("the setting's token", () => {
+  it("is named", () => {
+    expect(OPENSEARCH_SETTINGS.description).toBe("OPENSEARCH_SETTINGS");
+  });
+});
+
+describe("what is sent", () => {
+  it("sends the JSON body of a request that has one and none for a request that has none", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = connect({ url });
+    await connection.request({ method: "POST", path: "/i/_search", body: { size: 3 } });
+    await connection.request({ method: "GET", path: "/i/_count" });
+    expect(seen.map((s) => s.body)).toEqual(['{"size":3}', ""]);
+    expect(seen[1]?.headers["content-length"]).toBeUndefined();
+    expect(seen[0]?.headers["content-type"]).toContain("application/json");
+  });
+
+  it("sends the query of a request that has one only", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = connect({ url });
+    await connection.request({ ...get, path: "/a", query: { size: 2 } });
+    await connection.request({ ...get, path: "/b" });
+    expect(seen.map((s) => s.url)).toEqual(["/a?size=2", "/b"]);
+  });
+
+  it("ping is a GET of the root", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = connect({ url });
+    const spy = vi.spyOn(connection, "request");
+    await connection.ping();
+    expect(spy).toHaveBeenCalledExactlyOnceWith({ method: "GET", path: "/" });
+  });
+
+  it("hands the client the custom CA, and none when there is none", () => {
+    const withCa = new OpenSearchConnection(
+      resolvedSettings({ url: "https://h:9200", caCert: "PEM" }),
+    );
+    const without = new OpenSearchConnection(resolvedSettings({ url: "https://h:9200" }));
+    open.push(withCa, without);
+    expect(withCa.client.connectionPool.connections[0]?.ssl).toEqual({ ca: "PEM" });
+    expect(without.client.connectionPool.connections[0]?.ssl).toBeNull();
+  });
+});
+
+describe("a status the cluster answers", () => {
+  it("rejects a 400 and quotes a text body, an object body and an empty one", async () => {
+    const { url } = await listening((s, res) => {
+      if (s.url === "/text") {
+        res.writeHead(400, { "content-type": "text/plain" });
+        res.end("plain words");
+      } else if (s.url === "/object") json(res, 400, { error: "bad" });
+      else if (s.url === "/null") {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end("null");
+      } else json(res, 400, "x".repeat(301));
+    });
+    const connection = connect({ url });
+    const message = async (path: string): Promise<string> =>
+      reason(await connection.request({ ...get, path }).catch((e: unknown) => e));
+    expect(await message("/text")).toBe("GET /text answered 400: plain words");
+    expect(await message("/object")).toBe('GET /object answered 400: {"error":"bad"}');
+    expect(await message("/null")).toBe('GET /null answered 400: ""');
+    // 301 characters: cut at 300 with an ellipsis
+    expect(await message("/long")).toBe(`GET /long answered 400: ${"x".repeat(300)}…`);
+  });
+
+  it("quotes a body of exactly 300 characters whole", async () => {
+    const { url } = await listening((_s, res) => {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("y".repeat(300));
+    });
+    const failure = (await connect({ url })
+      .request(get)
+      .catch((e: unknown) => e)) as Error;
+    expect(reason(failure)).toBe(`GET / answered 500: ${"y".repeat(300)}`);
+  });
+
+  it("returns an answer under 400 even when it lists no accepted status", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 399, { ok: 1 });
+    });
+    expect((await connect({ url }).request(get)).status).toBe(399);
+  });
+
+  it("a failed call is an OpenSearchResponseError naming the request, with the cause", async () => {
+    const { url } = await listening(() => undefined);
+    const connection = connect({ url });
+    const cause = new Error("socket gone");
+    failingWith(connection, cause);
+    const failure = (await connection.request(get).catch((e: unknown) => e)) as Error;
+    expect(failure).toBeInstanceOf(OpenSearchResponseError);
+    expect(reason(failure)).toBe("GET / failed: socket gone");
+    expect(failure.cause).toBe(cause);
+  });
+
+  it("a failure that is no Error is an unknown error", async () => {
+    const { url } = await listening(() => undefined);
+    const connection = connect({ url });
+    failingWith(connection, "nope");
+    const failure = (await connection.request(get).catch((e: unknown) => e)) as Error;
+    expect(reason(failure)).toBe("GET / failed: unknown error");
+    expect(failure.cause).toBe("nope");
+  });
+});
+
+describe("the SigV4 refresh", () => {
+  const sigv4 = (url: string, credentials?: object) =>
+    ({
+      url,
+      auth: { kind: "aws-sigv4", region: "r", ...(credentials ? { credentials } : {}) },
+    }) as OpenSearchConnectionOptions;
+  const fixed = { accessKeyId: "A", secretAccessKey: "S" };
+
+  it("a 401 is refreshed once as a 403 is", async () => {
+    const { url, seen } = await listening((s, res) => {
+      json(res, s.headers["x-amz-security-token"] === "NEW" ? 200 : 401, {});
+    });
+    const asked: (boolean | undefined)[] = [];
+    const connection = connect({
+      url,
+      auth: {
+        kind: "aws-sigv4",
+        region: "r",
+        credentials: ({ forceRefresh }) => {
+          asked.push(forceRefresh);
+          return Promise.resolve({ ...fixed, sessionToken: forceRefresh ? "NEW" : "OLD" });
+        },
+      },
+    });
+    expect((await connection.request(get)).status).toBe(200);
+    expect(asked).toEqual([false, true]);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("a 403 the caller accepts is an answer: no refresh", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 403, {});
+    });
+    const connection = connect(sigv4(url, fixed));
+    expect((await connection.request({ ...get, accept: [403] })).status).toBe(403);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("a 403 is no reason to retry with any other auth", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 403, {});
+    });
+    const connection = connect({ url, auth: { kind: "api-key", apiKey: "K" } });
+    await expect(connection.request(get)).rejects.toBeInstanceOf(OpenSearchResponseError);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("a 404 is no reason to refresh", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 404, {});
+    });
+    const connection = connect(sigv4(url, fixed));
+    await expect(connection.request(get)).rejects.toBeInstanceOf(OpenSearchResponseError);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("signs with the credentials of the environment when none are given", async () => {
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "ENVKEY");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "ENVSECRET");
+    try {
+      const { url, seen } = await listening((_s, res) => {
+        json(res, 200, {});
+      });
+      await connect(sigv4(url)).request(get);
+      expect(seen[0]?.headers.authorization).toContain("Credential=ENVKEY/");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("signs with the host's clock when the connection has none", async () => {
+    const { url, seen } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = new OpenSearchConnection(resolvedSettings(sigv4(url, fixed)));
+    open.push(connection);
+    const before = Date.now();
+    await connection.request(get);
+    const stamp = String(seen[0]?.headers["x-amz-date"]);
+    const signedAt = Date.parse(
+      stamp.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/u, "$1-$2-$3T$4:$5:$6Z"),
+    );
+    expect(Math.abs(signedAt - before)).toBeLessThan(10_000);
+  });
+});
+
+describe("the stop", () => {
+  it("a finished request leaves nothing to abort and no listener on the signal", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = connect({ url });
+    const aborts = spyAborts(connection);
+    const stop = new AbortController();
+    await connection.request({ ...get, signal: stop.signal });
+    expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
+    connection.onAbandon();
+    expect(aborts).toHaveLength(1);
+    expect(aborts[0]).not.toHaveBeenCalled();
+  });
+
+  it("a failed request leaves nothing to abort and no listener on the signal either", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 500, {});
+    });
+    const connection = connect({ url });
+    const aborts = spyAborts(connection);
+    const stop = new AbortController();
+    await connection.request({ ...get, signal: stop.signal }).catch(() => undefined);
+    expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
+    connection.onAbandon();
+    expect(aborts[0]).not.toHaveBeenCalled();
+  });
+
+  it("onAbandon refuses further requests and destroys the idle sockets", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = connect({ url });
+    await connection.request(get);
+    expect(sockets.size).toBe(1);
+    connection.onAbandon();
+    await expect(connection.request(get)).rejects.toThrow(/closed/u);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sockets.size).toBe(0);
+  });
+
+  it("onDestroy without a clock waits for the client and ends cleanly", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const connection = new OpenSearchConnection(resolvedSettings({ url }));
+    open.push(connection);
+    await connection.request(get);
+    await connection.onDestroy();
+    await expect(connection.request(get)).rejects.toThrow(/closed/u);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sockets.size).toBe(0);
+  });
+
+  it("onDestroy cancels the clock's wait once the client is closed", async () => {
+    const { url } = await listening((_s, res) => {
+      json(res, 200, {});
+    });
+    const signals: (AbortSignal | undefined)[] = [];
+    class SpyClock extends RealClock {
+      override sleep(
+        delay: Parameters<RealClock["sleep"]>[0],
+        signal?: AbortSignal,
+      ): Promise<void> {
+        signals.push(signal);
+        return super.sleep(delay, signal);
+      }
+    }
+    const connection = new OpenSearchConnection(resolvedSettings({ url }), new SpyClock());
+    open.push(connection);
+    await connection.onDestroy();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
   });
 });

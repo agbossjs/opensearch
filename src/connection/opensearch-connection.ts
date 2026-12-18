@@ -12,7 +12,11 @@ import type { OnAbandon } from "@agboss/core/stores";
 import { seconds } from "@agboss/core/units";
 import { Client } from "@opensearch-project/opensearch";
 import { OpenSearchResponseError } from "../errors.js";
-import { environmentCredentials, type AwsCredentials } from "./aws-sigv4.js";
+import {
+  environmentCredentials,
+  type AwsCredentials,
+  type AwsCredentialsProvider,
+} from "./aws-sigv4.js";
 import type { OpenSearchRequest, OpenSearchRequester, OpenSearchResponse } from "./requester.js";
 import {
   resolvedSettings,
@@ -48,6 +52,15 @@ function headersOf(auth: ResolvedOpenSearchSettings["auth"]): Record<string, str
   if (auth.kind === "api-key") return { authorization: `ApiKey ${auth.apiKey}` };
   if (auth.kind === "bearer") return { authorization: `Bearer ${auth.token}` };
   return {};
+}
+
+/** Where a SigV4 setup's credentials come from: its function, its fixed credentials, or the environment. */
+function providerOf(
+  credentials: AwsCredentials | AwsCredentialsProvider | undefined,
+): AwsCredentialsProvider {
+  if (typeof credentials === "function") return credentials;
+  if (credentials === undefined) return environmentCredentials();
+  return () => Promise.resolve(credentials);
 }
 
 /** The client of settings: auth, TLS, bounds, and the signing connection of a SigV4 setup. */
@@ -87,7 +100,9 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
   /** The application's clock (none for a script): `onDestroy`'s bound, and the date a SigV4 request is signed with. */
   readonly clock: Clock | undefined;
   readonly #settings: ResolvedOpenSearchSettings;
-  readonly #sigv4: SigV4State | undefined;
+  /** The SigV4 state and where its credentials come from; none for any other auth. */
+  readonly #signing:
+    { readonly state: SigV4State; readonly provider: AwsCredentialsProvider } | undefined;
   readonly #inFlight = new Set<{ abort(): void }>();
   #closed = false;
 
@@ -95,16 +110,19 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
     this.#settings = settings;
     this.clock = clock;
     const { auth } = settings;
-    this.#sigv4 =
+    this.#signing =
       auth.kind === "aws-sigv4"
         ? {
-            region: auth.region,
-            service: auth.service,
-            credentials: undefined,
-            now: () => (clock ?? { now: hostNow }).now(),
+            state: {
+              region: auth.region,
+              service: auth.service,
+              credentials: undefined,
+              now: () => (clock ?? { now: hostNow }).now(),
+            },
+            provider: providerOf(auth.credentials),
           }
         : undefined;
-    this.client = clientOf(settings, this.#sigv4);
+    this.client = clientOf(settings, this.#signing?.state);
   }
 
   /** One request, bounded by the timeout and `signal`; a status of `accept` is an answer, any other >= 400 an error. */
@@ -115,7 +133,7 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
     const refused = first.status === 401 || first.status === 403;
     // expired or rotated credentials: fetch fresh ones, once
     const answer =
-      refused && this.#sigv4 !== undefined && !request.accept?.includes(first.status)
+      refused && this.#signing !== undefined && request.accept?.includes(first.status) !== true
         ? await this.#send(request, true)
         : first;
     return checked(request, answer);
@@ -123,16 +141,11 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
 
   /** The credentials of the next signed request, fetched before it is built. */
   async #signedWith(request: OpenSearchRequest, forceRefresh: boolean): Promise<void> {
-    const { auth } = this.#settings;
-    if (this.#sigv4 === undefined || auth.kind !== "aws-sigv4") return;
-    const { credentials } = auth;
-    const provider =
-      typeof credentials === "function"
-        ? credentials
-        : credentials === undefined
-          ? environmentCredentials()
-          : () => Promise.resolve<AwsCredentials>(credentials);
-    this.#sigv4.credentials = await provider({ signal: request.signal, forceRefresh });
+    if (this.#signing === undefined) return;
+    this.#signing.state.credentials = await this.#signing.provider({
+      signal: request.signal,
+      forceRefresh,
+    });
   }
 
   async #send(request: OpenSearchRequest, forceRefresh: boolean): Promise<OpenSearchResponse> {
@@ -142,18 +155,16 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
       {
         method: request.method,
         path: request.path,
-        ...(request.body === undefined ? {} : { body: request.body as Record<string, unknown> }),
-        ...(request.lines === undefined
-          ? {}
-          : { bulkBody: request.lines as Record<string, unknown>[] }),
-        ...(request.query === undefined ? {} : { querystring: { ...request.query } }),
+        body: request.body as Record<string, unknown> | undefined,
+        bulkBody: request.lines as Record<string, unknown>[] | undefined,
+        querystring: request.query,
       },
       { ignore: ALL_ERRORS, requestTimeout: this.#settings.requestTimeout },
     );
     const abort = (): void => {
       call.abort();
     };
-    request.signal?.addEventListener("abort", abort, { once: true });
+    request.signal?.addEventListener("abort", abort);
     this.#inFlight.add(call);
     try {
       const answer = await call;
@@ -204,7 +215,7 @@ export class OpenSearchConnection implements OpenSearchRequester, OnInit, OnDest
 
 /** The answer, or the error a status of 400 or more that nobody accepted is. */
 function checked(request: OpenSearchRequest, response: OpenSearchResponse): OpenSearchResponse {
-  if (response.status >= 400 && !(request.accept ?? []).includes(response.status))
+  if (response.status >= 400 && request.accept?.includes(response.status) !== true)
     throw new OpenSearchResponseError(
       `${request.method} ${request.path} answered ${String(response.status)}: ${bodyText(response.body)}`,
     );

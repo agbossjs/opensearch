@@ -17,6 +17,7 @@ export const SHARDS = {
     tests: [
       "tests/connection/opensearch-connection.test.ts",
       "tests/connection/aws-sigv4.test.ts",
+      "tests/connection/sigv4-connection.test.ts",
       "tests/connection/settings.test.ts",
     ],
     timeoutMS: 120_000,

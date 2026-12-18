@@ -117,3 +117,67 @@ describe("environmentCredentials", () => {
     await expect(environmentCredentials({})({})).rejects.toThrow(/AWS_ACCESS_KEY_ID/u);
   });
 });
+
+describe("canonical forms, by mutation (the sort, the encoding case, the header values)", () => {
+  it("sorts the query by name, then by value, in either input order", () => {
+    expect(canonicalQueryOf(new URL("https://h/?z=1&a=2&m=3&a=1&a=3&b=9"))).toBe(
+      "a=1&a=2&a=3&b=9&m=3&z=1",
+    );
+    expect(canonicalQueryOf(new URL("https://h/?a=3&a=2&a=1"))).toBe("a=1&a=2&a=3");
+    expect(canonicalQueryOf(new URL("https://h/?b=1&a=1"))).toBe("a=1&b=1");
+    expect(canonicalQueryOf(new URL("https://h/?a=1&b=1"))).toBe("a=1&b=1");
+    expect(canonicalQueryOf(new URL("https://h/?b=2&b=1&a=9"))).toBe("a=9&b=1&b=2");
+  });
+
+  it("encodes the reserved characters of a segment and of a query in upper-case hex", () => {
+    expect(canonicalQueryOf(new URL("https://h/?q=*"))).toBe("q=%2A");
+    expect(canonicalPathOf(new URL("https://h/a*b(c)'d!"))).toBe("/a%2Ab%28c%29%27d%21");
+  });
+
+  it("signs a header's value trimmed, its inner runs of spaces collapsed to one", () => {
+    const sign = (value: string) =>
+      signAwsRequest({
+        method: "GET",
+        url: new URL("https://example.amazonaws.com/"),
+        headers: { "x-note": value },
+        body: undefined,
+        region: "us-east-1",
+        service: "service",
+        credentials,
+        now,
+        signPayloadHash: false,
+      }).authorization;
+    expect(sign("  a   b\t c  ")).toBe(sign("a b c"));
+    expect(sign("a b")).not.toBe(sign("ab"));
+  });
+
+  it("signs the headers in name order with the canonical request AWS specifies", () => {
+    const signed = signAwsRequest({
+      method: "get",
+      url: new URL("https://example.amazonaws.com/"),
+      headers: { "my-header2": '"a   b   c"', "my-header1": "a   b   c" },
+      body: undefined,
+      region: "us-east-1",
+      service: "service",
+      credentials,
+      now,
+      signPayloadHash: false,
+    });
+    // AWS's get-header-value-multiline family: values trimmed and collapsed, names sorted
+    expect(signed.authorization).toContain("SignedHeaders=host;my-header1;my-header2;x-amz-date");
+  });
+});
+
+describe("environmentCredentials, each variable is required", () => {
+  it("refuses with only the key id or only the secret, and sends no empty token", async () => {
+    await expect(environmentCredentials({ AWS_ACCESS_KEY_ID: "A" })({})).rejects.toThrow(
+      /not set/u,
+    );
+    await expect(environmentCredentials({ AWS_SECRET_ACCESS_KEY: "S" })({})).rejects.toThrow(
+      /not set/u,
+    );
+    await expect(
+      environmentCredentials({ AWS_ACCESS_KEY_ID: "A", AWS_SECRET_ACCESS_KEY: "S" })({}),
+    ).resolves.toEqual({ accessKeyId: "A", secretAccessKey: "S" });
+  });
+});

@@ -48,3 +48,38 @@ describe("resolvedSettings", () => {
     }
   });
 });
+
+describe("resolvedSettings messages, each names its setting", () => {
+  const fail = (options: object): string => {
+    try {
+      resolvedSettings(Object.assign({ url: "http://h" }, options));
+    } catch (error) {
+      expect(error).toBeInstanceOf(OpenSearchSettingsError);
+      return (error as Error).message.replace(/^OpenSearchConnection: /u, "");
+    }
+    return "no error";
+  };
+
+  it("names the url, the credential, the region and the kind that is wrong", () => {
+    expect(fail({ url: "" })).toBe("url is empty");
+    expect(fail({ url: "ftp://h" })).toBe("url is not an http(s) URL");
+    expect(fail({ url: "nonsense" })).toBe("url is not an http(s) URL");
+    expect(fail({ auth: { kind: "basic", username: "", password: "p" } })).toBe(
+      "auth.username is empty",
+    );
+    expect(fail({ auth: { kind: "api-key", apiKey: "" } })).toBe("auth.apiKey is empty");
+    expect(fail({ auth: { kind: "bearer", token: "" } })).toBe("auth.token is empty");
+    expect(fail({ auth: { kind: "aws-sigv4", region: "" } })).toBe("auth.region is empty");
+    expect(fail({ auth: { kind: "kerberos" } })).toBe(
+      "auth.kind is none, basic, api-key, bearer or aws-sigv4",
+    );
+  });
+
+  it("a service that is not es and not aoss is named as such, aoss as Serverless", () => {
+    const other = fail({ auth: { kind: "aws-sigv4", region: "r", service: "execute-api" } });
+    expect(other).toBe('auth.service is "es" (the only supported service)');
+    expect(fail({ auth: { kind: "aws-sigv4", region: "r", service: "aoss" } })).toContain(
+      'auth.service is "aoss": Amazon OpenSearch Serverless',
+    );
+  });
+});

@@ -20,6 +20,7 @@ type Built = ClientRequestArgs & {
   body?: string | Uint8Array | null;
   protocol: string;
   hostname: string;
+  path: string;
 };
 
 /** The connection class for `state`. */
@@ -31,7 +32,7 @@ export function sigV4ConnectionClass(state: SigV4State): typeof Connection {
       if (credentials === undefined)
         throw new Error("no AWS credentials were fetched for this request");
       const port = request.port === undefined ? "" : `:${String(request.port)}`;
-      const url = new URL(`${request.protocol}//${request.hostname}${port}${request.path ?? "/"}`);
+      const url = new URL(`${request.protocol}//${request.hostname}${port}${request.path}`);
       const headers: Record<string, string> = {};
       for (const [name, value] of Object.entries(request.headers ?? {}))
         if (value !== undefined) headers[name.toLowerCase()] = String(value);

@@ -51,17 +51,19 @@ const encoded = (text: string): string =>
 /** `YYYYMMDD'T'HHMMSS'Z'`. */
 export const amzDateOf = (now: Date): string => now.toISOString().replace(/[:-]|\.\d{3}/gu, "");
 
+/** The order of two strings by code unit. */
+const order = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 /** The canonical query: each name and value encoded, sorted by name then value. */
 export function canonicalQueryOf(url: URL): string {
   const pairs = [...url.searchParams.entries()].map(([k, v]) => [encoded(k), encoded(v)] as const);
-  pairs.sort(([a, av], [b, bv]) => (a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1));
+  pairs.sort(([a, av], [b, bv]) => order(a, b) || order(av, bv));
   return pairs.map(([k, v]) => `${k}=${v}`).join("&");
 }
 
 /** The canonical path: each segment encoded once (the service is not S3: no double encoding of `%`). */
 export function canonicalPathOf(url: URL): string {
-  const path = url.pathname === "" ? "/" : url.pathname;
-  return path
+  return url.pathname
     .split("/")
     .map((segment) => encoded(decodeURIComponent(segment)))
     .join("/");
@@ -82,11 +84,11 @@ export function signAwsRequest(request: SignRequest): Record<string, string> {
       ? {}
       : { "x-amz-security-token": credentials.sessionToken }),
   };
-  const names = Object.keys(headers).sort();
-  const canonicalHeaders = names
-    .map((name) => `${name}:${(headers[name] ?? "").trim().replace(/\s+/gu, " ")}\n`)
+  const sorted = Object.entries(headers).sort(([a], [b]) => order(a, b));
+  const canonicalHeaders = sorted
+    .map(([name, value]) => `${name}:${value.trim().replace(/\s+/gu, " ")}\n`)
     .join("");
-  const signedHeaders = names.join(";");
+  const signedHeaders = sorted.map(([name]) => name).join(";");
   const canonical = [
     request.method.toUpperCase(),
     canonicalPathOf(url),

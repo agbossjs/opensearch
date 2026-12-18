@@ -72,13 +72,10 @@ function nonEmpty(value: string, what: string): string {
 
 function checkedUrl(text: string): { readonly url: string; readonly host: string } {
   const url = nonEmpty(text, "url");
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("protocol");
-    return { url, host: parsed.hostname };
-  } catch {
+  const parsed = URL.canParse(url) ? new URL(url) : undefined;
+  if (parsed === undefined || (parsed.protocol !== "http:" && parsed.protocol !== "https:"))
     throw new OpenSearchSettingsError("url is not an http(s) URL");
-  }
+  return { url, host: parsed.hostname };
 }
 
 function checkedTimeout(value: number, name: string, min: number, max: number): number {
